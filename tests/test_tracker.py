@@ -368,7 +368,7 @@ class Looking(Case):
             sys.path.insert(0, %r)
             from tests.test_tracker import Session, asked_for
             from aftermath import collect, paths, undo
-            assert paths.MAC and paths.HOME.startswith(tempfile.gettempdir())
+            assert paths.MAC and paths.HOME.startswith(os.path.realpath(tempfile.gettempdir()))
             s = Session()
             with s.store:
                 asked = asked_for(lambda: (s.tracker.observe("npm test"), undo._which("no-such-tool")))

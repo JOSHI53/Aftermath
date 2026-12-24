@@ -116,6 +116,13 @@ class Leftovers(Case):
 class MadeUp(Case):
     """Process tables that would be awkward to set up for real."""
 
+    def setUp(self):
+        super().setUp()
+        # In a container this process can have a number as small as the made-up ones, and undo never stops what it runs inside.
+        mine = mock.patch("os.getpid", lambda: 5000)
+        mine.start()
+        self.addCleanup(mine.stop)
+
     def table(self, *rows):
         """(pid, parent, command, session) rows. Everything started an hour ago."""
         found = {}

@@ -103,12 +103,16 @@ def clean_up(items, *how):
 
 
 def wait_for_port():
-    """On a Mac, Python's web server can take seconds to look up its own name before it opens the port."""
-    for _ in range(100):
+    """On a Mac, Python's web server can take half a minute to look up its own name before it opens the port."""
+    began = time.monotonic()
+    while time.monotonic() < began + 60:
         with socket.socket() as probe:
             if not probe.connect_ex(("127.0.0.1", PORT)):
-                return
+                break
         time.sleep(0.2)
+    waited = time.monotonic() - began
+    if waited > 5:
+        print("      the port took %d s to open" % waited)
 
 
 def available(needs):
