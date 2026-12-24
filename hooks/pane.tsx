@@ -138,7 +138,7 @@ export const register: Register = on => {
 
     if (busy) {
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" paddingX={1}>
           <Text color="claude">{busy}</Text>
         </Box>
       )
@@ -151,7 +151,7 @@ export const register: Register = on => {
       const room = Math.max(4, e.props.scroll.bodyRows - 5)
       const only = plans.length === 1 ? plans[0] : undefined
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" paddingX={1}>
           <Text bold>{only ? `Undo ${only.label} ${only.title}?` : `Undo ${count(ready.length)}?`}</Text>
           <Box flexDirection="column" marginTop={1} marginBottom={1}>
             {all.slice(0, room).map(line => (
@@ -188,7 +188,7 @@ export const register: Register = on => {
     const groups = [...new Set(undoable.map(i => i.group))]
     const freed = bytes(undoable.reduce((sum, i) => sum + (i.size ?? 0), 0))
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" paddingX={1}>
         {note !== '' && (
           <Box marginBottom={1}>
             <Text color="success" wrap="wrap">
@@ -197,8 +197,10 @@ export const register: Register = on => {
           </Box>
         )}
         {report === undefined && <Text dimColor>Looking…</Text>}
-        {report !== undefined && items.length === 0 && (
-          <Text dimColor>{isWide ? 'Nothing outside your repos has changed.' : 'Nothing outside the repo has changed yet.'}</Text>
+        {report !== undefined && items.length === 0 && note === '' && (
+          <Text dimColor wrap="wrap">
+            {isWide ? 'Nothing Claude changed is left on this machine.' : 'Nothing outside the repo has changed. What Claude installs, starts or edits elsewhere will show here.'}
+          </Text>
         )}
         {groups.map(group => (
           <Box key={`group-${group}`} flexDirection="column" marginBottom={1}>

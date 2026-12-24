@@ -299,7 +299,13 @@ def stop(data):
     words = report.named(fresh)
     if not words or not paths.config()["notify"]:
         return None
-    return {"systemMessage": "Changed outside your repo: %s. See /aftermath:report, or undo with /aftermath:undo" % words}
+    return {"systemMessage": "Changed outside your repo: %s. %s" % (words, _where_to_look())}
+
+
+def _where_to_look():
+    if os.environ.get("AFTERMATH_PANE"):  # set by hooks/pane.tsx when it is running
+        return "To see or undo: /aftermath"
+    return "See /aftermath:report, or undo with /aftermath:undo"
 
 
 def subagent_stop(data):
