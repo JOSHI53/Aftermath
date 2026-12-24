@@ -66,8 +66,8 @@ class Finding(Transcripts):
             for command in ("npm i -g cowsay", "npm install", "git pull", "npm test"):
                 self.ran("npm i -g cowsay; mkdir -p ~/mine", command)
                 self.assertNotIn("~/mine", self.found(), command)
-            self.ran("true", "./install.sh")
-            self.assertIn("~/mine", self.found())
+            self.ran("mkdir ~/theirs", "./install.sh")
+            self.assertIn("~/theirs", self.found())
 
     def test_installs_outside_any_command_are_mine(self):
         now = time.time()

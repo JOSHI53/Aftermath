@@ -17,7 +17,7 @@ copies will watch.
 ## Test
 
 ```
-python3 -m unittest
+python3 -m tests
 ```
 
 This takes about 20 seconds and touches nothing of yours: it uses a throwaway home folder and

@@ -12,7 +12,9 @@ the machine is disposable:
 import functools
 import json
 import os
+import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,10 +26,14 @@ TOOL = ROOT + "/scripts/aftermath"
 MAC = sys.platform == "darwin"
 HOME = os.path.expanduser("~")
 PORT = 8765
+LIMIT = 240  # seconds for one command
+# Homebrew has no ready-made packages for Intel Macs any more, except for those that are the same everywhere.
+FORMULA = "cowsay" if MAC and platform.machine() == "x86_64" else "tmux"
+CONNECT = "python3 -c 'import socket; print(socket.socket().connect_ex((\"127.0.0.1\", %(port)d)) == 0)'"
 
 # (name, tools it needs, command, what the report must list, commands whose output must be unchanged afterwards)
 CASES = [
-    ("Homebrew, with dependencies", "brew", "brew install tmux", ["Homebrew tmux"], ["brew list --formula -1 2>/dev/null", "brew leaves >/dev/null 2>&1; brew leaves 2>/dev/null"]),
+    ("Homebrew", "brew", "brew install " + FORMULA, ["Homebrew " + FORMULA], ["brew list --formula -1 2>/dev/null", "brew leaves >/dev/null 2>&1; brew leaves 2>/dev/null"]),
     ("Homebrew cask", "brew mac", "brew install --cask font-inconsolata", ["Homebrew cask font-inconsolata"], ["brew list --cask -1"]),
     ("npm", "npm", "npm install -g cowsay @antfu/ni", ["npm -g cowsay", "npm -g @antfu/ni"], ["npm ls -g --depth=0 --parseable"]),
     ("npm, inside a script", "npm", "sh %(work)s/setup.sh", ["npm -g is-odd"], ["npm ls -g --depth=0 --parseable"]),
@@ -53,7 +59,9 @@ CASES = [
     ("server left running, node", "node", "nohup node -e 'require(\"http\").createServer().listen(%(port)d)' >/dev/null 2>&1 &",
      ["process node -e"], ["node -e 'require(\"net\").connect(%(port)d,\"127.0.0.1\").on(\"connect\",()=>{console.log(\"up\");process.exit()}).on(\"error\",()=>console.log(\"down\"))'"]),
     ("server left running, python", "", "nohup python3 -m http.server %(port)d --bind 127.0.0.1 >/dev/null 2>&1 &",
-     ["process python3 -m http.server"], ["python3 -c 'import socket; print(socket.socket().connect_ex((\"127.0.0.1\", %(port)d)) == 0)'"]),
+     ["process python -m http.server" if MAC else "process python3 -m http.server"], [CONNECT]),
+    ("server left running, Apple's python", "mac", "nohup /usr/bin/python3 -m http.server %(port)d --bind 127.0.0.1 >/dev/null 2>&1 &",
+     ["process python -m http.server"], [CONNECT]),
 ]
 
 _PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -63,12 +71,23 @@ _PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def sh(command, **more):
-    return subprocess.run(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, **more)
+def call(argv, errors):
+    """Run a command. One that takes too long is stopped, with everything it started."""
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=errors, start_new_session=True) as process:
+        try:
+            out, err = process.communicate(timeout=LIMIT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
+def sh(command):
+    return call(["bash", "-c", command], subprocess.STDOUT)
 
 
 def tool(*words):
-    done = subprocess.run([TOOL] + list(words), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+    done = call([TOOL] + list(words), subprocess.PIPE)
     return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
 
 
