@@ -71,6 +71,18 @@ test('the pane lists what changed, on every surface', async ($, on) => {
   }
 })
 
+test('undo all leaves out what may be yours', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER, change(6, 'container', 'my-db', { group: 'Docker', label: 'container', detail: 'postgres, running, inferred', unsure: true })])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ key: 'all' }))?.text).toBe('Undo all 2')
+  expect(await ui.find({ key: 'undo-6' })).toBeDefined()
+  await ui.press({ key: 'all' })
+  expect(ran.at(-1)?.words).toEqual(['undo', '--plan', '--json', '1', '2', '--session', 'session-1'])
+  await ui.unmount()
+})
+
 test('a narrow pane still shows every group', async ($, on) => {
   machine(on, [COWSAY, SERVER, change(5, 'file', '~/.zshrc', { group: 'Files and settings', label: 'file', detail: '+1 -0 lines', size: null })])
   await $.session.start(start)

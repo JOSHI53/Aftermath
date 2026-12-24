@@ -62,6 +62,16 @@ class Finding(Transcripts):
         self.call("npm test", now + 100, now + 110)
         self.assertEqual(self.found(), {})
 
+    def test_the_commands_of_a_package_are_part_of_it(self):
+        site = "~/.local/lib/python3.12/site-packages/fonttools-4.69.1.dist-info"
+        now = time.time()
+        for command in ("ttx", "pyftsubset", "other"):
+            write("~/.local/bin/" + command, "x")
+        write(site + "/METADATA", "Name: fonttools\nVersion: 4.69.1\n")
+        write(site + "/RECORD", "../../../bin/ttx,sha256=x,900\n../../../bin/pyftsubset,sha256=x,900\nfontTools/__init__.py,sha256=x,30000\n")
+        self.call("pip install --user fonttools", now - 1, now + 1)
+        self.assertEqual(sorted(self.found()), ["fonttools", "~/.local/bin/other"])
+
     def test_a_command_that_cannot_install_is_not_blamed(self):
         now = time.time()
         os.system("npm i -g cowsay")

@@ -154,8 +154,24 @@ def status(change, look=None):
 # --------------------------------------------------------------------------
 
 
+def is_unsure(change):
+    """Only the timing ties it to Claude, and it could hold your own work.
+
+    A package that turns out to be yours is installed again in a moment. A
+    database or a dotfile isn't, so `all` leaves those for you to pick out.
+    """
+    return not change.certain and change.kind in docker.KINDS + ("file", "home", "program", "app", "cron")
+
+
 def plan(change, siblings=(), look=None, quick=False, going=()):
     """Build a Plan. `siblings` are other open changes, used to find dependencies."""
+    result = _plan(change, siblings, look, quick, going)
+    if result.possible and is_unsure(change):
+        result.warning = " and ".join(["may be yours (only its timing ties it to Claude)"] + ([result.warning] if result.warning else []))
+    return result
+
+
+def _plan(change, siblings, look, quick, going):
     result = Plan(change, quick, going)
     if change.kind == "remote":
         return result.refuse("it was sent to another service")
@@ -183,7 +199,7 @@ def plan(change, siblings=(), look=None, quick=False, going=()):
     return _plan_reinstall(result, change)
 
 
-def plan_all(store, chosen, look=None):
+def plan_all(store, chosen, aside=(), look=None):
     """A plan for each change, in the order they will be carried out.
 
     Each one counts on the ones before it, so what is shown for approval is what
@@ -204,9 +220,10 @@ def plan_all(store, chosen, look=None):
             else:
                 refused.append(result)
         if len(plans) == count:
-            return plans + refused
+            plans += refused
+            break
         waiting = [r.change for r in refused]
-    return plans
+    return plans + [Plan(c).refuse("only its timing ties it to Claude", "If it isn't yours: aftermath undo %d" % c.id) for c in aside]
 
 
 def limit_to(plans, approved):
@@ -709,8 +726,11 @@ def describe(change):
     return "%s %s" % (item.label, item.title)
 
 
-def choose(store, words, session=None):
-    """The open changes that ids, names or `all` refer to."""
+def choose(store, words, session=None, aside=None):
+    """The open changes that ids, names or `all` refer to.
+
+    What `all` leaves for you to decide is added to the list `aside`.
+    """
     open_changes = store.changes()
     chosen, scope, skip = [], session, False
     for index, word in enumerate(words):
@@ -730,14 +750,23 @@ def choose(store, words, session=None):
             if not part:
                 continue
             if part == "all":
-                found = [c for c in open_changes if (scope is None or c.session == scope) and c.kind not in PERMANENT]
-                if not found:
+                every = [c for c in open_changes if (scope is None or c.session == scope) and c.kind not in PERMANENT]
+                found = [c for c in every if not is_unsure(c)]
+                unsure = [c for c in every if is_unsure(c)]
+                if not every:
                     raise UndoFailed("there is nothing to undo here")
+                if not found:
+                    raise UndoFailed("only the timing ties these to Claude, so undo by number what isn't yours: %s"
+                                     % ", ".join("#%d %s" % (c.id, describe(c)) for c in unsure))
+                if aside is not None:
+                    aside += unsure
             else:
                 found = _match(open_changes, part, scope)
             chosen += [c for c in found if c not in chosen]
     if not chosen:
         raise UndoFailed("say which changes to undo, by number or name, or use `all`")
+    if aside:
+        aside[:] = [c for c in aside if c not in chosen]
     mains = {(c.session, c.call, c.kind, c.root) for c in chosen if not c.dependency}
     return order([c for c in chosen if not (c.dependency and (c.session, c.call, c.kind, c.root) in mains)])
 

@@ -112,6 +112,10 @@ class Kind:
         """Folder or file holding this item, for its size and creation time."""
         return os.path.join(root, name)
 
+    def programs(self, root, name):
+        """Commands it puts into a shared bin folder, which are not changes of their own."""
+        return set()
+
     def is_dependency(self, root, name, version=""):
         """True or False when the manager records it, None when it doesn't."""
         return None
@@ -201,6 +205,11 @@ class Cask(Kind):
 
     def location(self, root, name, version=""):
         return os.path.join(root, "Caskroom", name)
+
+    def size(self, root, name):
+        """The app itself is moved to /Applications, and only a link to it stays here."""
+        found = [os.path.realpath(p) for p in paths.spread(self.location(root, name) + "/*/*")]
+        return sum(folder_size(p)[0] for p in found)
 
 
 class Tap(Kind):
@@ -325,6 +334,12 @@ class Volta(Kind):
     def location(self, root, name, version=""):
         return os.path.join(root, name + ".json")
 
+    def programs(self, root, name):
+        return {name} | set(_json(self.location(root, name)).get("bins") or ())
+
+    def size(self, root, name):
+        return folder_size(os.path.join(os.path.dirname(os.path.dirname(root)), "image", "packages", name))[0]
+
 
 # --------------------------------------------------------------------------
 # Python
@@ -407,6 +422,9 @@ class Pip(Kind):
         for line in _read(self._info(root, name, "") + "/RECORD").splitlines():
             out.append(line.split(",")[0].strip('"'))
         return out
+
+    def programs(self, root, name):
+        return {os.path.basename(p) for p in self.files(root, name) if "/bin/" in p}
 
     def size(self, root, name):
         """Bytes installed, from the sizes pip writes into RECORD."""
@@ -493,6 +511,9 @@ class Cargo(Kind):
         names = self.binaries(root, name)
         return os.path.join(root, "bin", names[0] if names else name)
 
+    def programs(self, root, name):
+        return set(self.binaries(root, name))
+
 
 class FolderKind(Kind):
     """Managers with one entry per installed thing in a folder."""
@@ -531,6 +552,9 @@ class FolderKind(Kind):
                     return os.path.join(root, entry)
         return os.path.join(root, name)
 
+    def programs(self, root, name):
+        return {name} if self._files and not self._pattern else set()
+
 
 class Gem(FolderKind):
     """Ruby gems. Several versions of one gem can sit side by side."""
@@ -544,6 +568,14 @@ class Gem(FolderKind):
             if name not in leaving:
                 needed.update(re.findall(r"add_(?:runtime_)?dependency\(%q<([^>]+)>", _read(os.path.join(root, entry))))
         return needed
+
+    def programs(self, root, name):
+        match = re.search(r"\.executables = \[(.*?)\]", _read(self.location(root, name)))
+        return set(re.findall(r'"([^"]+)"', match.group(1))) if match else set()
+
+    def size(self, root, name):
+        gems = os.path.join(os.path.dirname(root), "gems")
+        return sum(folder_size(os.path.join(gems, entry[: -len(".gemspec")]))[0] for entry, found, _ in self._entries(root) if found == name)
 
 
 def _go_bins():
@@ -569,6 +601,7 @@ def _gem_specs():
 class Apt(Kind):
     label = "apt"
     _status = "/var/lib/dpkg/status"
+    _sizes = {}
 
     def roots(self):
         return [self._status] if os.path.isfile(self._status) else []
@@ -595,6 +628,17 @@ class Apt(Kind):
                 return path
         return "/var/lib/dpkg/info/%s.list" % name
 
+    def size(self, root, name):
+        """Bytes installed, as the package says. Its files are spread over the whole system."""
+        if not self._sizes:
+            package = ""
+            for line in _read(root).splitlines():
+                if line.startswith("Package: "):
+                    package = line[9:].strip()
+                elif line.startswith("Installed-Size: "):
+                    self._sizes[package] = int(line[16:]) * 1024
+        return self._sizes.get(name, 0)
+
     def is_dependency(self, root, name, version=""):
         text = _read("/var/lib/apt/extended_states")
         return bool(re.search(r"^Package: %s\n(?:.+\n)*?Auto-Installed: 1" % re.escape(name), text, re.M))
@@ -612,12 +656,17 @@ class Pacman(Kind):
     def location(self, root, name, version=""):
         return os.path.join(root, "%s-%s" % (name, version))
 
+    def size(self, root, name):
+        found = re.search(r"%SIZE%\n(\d+)", _read(self.location(root, name, self.items(root).get(name, "")) + "/desc"))
+        return int(found.group(1)) if found else 0
+
     def is_dependency(self, root, name, version=""):
         return "%REASON%\n1" in _read(self.location(root, name, version) + "/desc")
 
 
 class Rpm(Kind):
     label = "dnf"
+    _sizes = {}
 
     def roots(self):
         for path in ("/usr/lib/sysimage/rpm/rpmdb.sqlite", "/var/lib/rpm/rpmdb.sqlite"):
@@ -628,16 +677,24 @@ class Rpm(Kind):
     def stamp(self, root):
         return _mtime(root) + "," + _mtime(root + "-wal")
 
-    def items(self, root):
+    def _ask(self, what):
         import subprocess
 
         try:
-            result = subprocess.run(["rpm", "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n"], stdout=subprocess.PIPE,
+            result = subprocess.run(["rpm", "-qa", "--qf", "%{NAME} " + what + "\n"], stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, timeout=8)
         except (OSError, subprocess.SubprocessError):
             return {}
         rows = (line.split(" ", 1) for line in result.stdout.decode("utf-8", "replace").splitlines() if " " in line)
-        return {name: version for name, version in rows if name != "gpg-pubkey"}
+        return {name: value for name, value in rows if name != "gpg-pubkey"}
+
+    def items(self, root):
+        return self._ask("%{VERSION}-%{RELEASE}")
+
+    def size(self, root, name):
+        if not self._sizes:
+            self._sizes.update(self._ask("%{SIZE}"))
+        return int(self._sizes.get(name, 0))
 
     def born(self, root, name, version=""):
         return None

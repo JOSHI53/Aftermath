@@ -195,6 +195,33 @@ class Files(Case):
         self.assertEqual(s.run("mkdir ~/scratch; npm i -g cowsay chalk"), ["added npm chalk"])
 
 
+class MyOwnEdits(Case):
+    """I edit a dotfile by hand while Claude works."""
+
+    def meanwhile(self, command):
+        write("~/.zshrc", "one\n")
+        s = Session()
+        call = s.before(command)
+        write("~/.zshrc", "one\nalias mine=x\n")
+        s.after(call, command)
+        return s
+
+    def test_a_command_that_could_not_have_done_it(self):
+        self.assertEqual(self.meanwhile("npm ci && git push").changes(), ["sent remote pushed to the default remote"])
+
+    def test_one_that_might_have(self):
+        from aftermath import undo
+
+        s = self.meanwhile("npm test")
+        self.assertEqual(s.changes(), ["changed file ~/.zshrc (inferred)"])
+        with self.assertRaisesRegex(undo.UndoFailed, "only the timing ties these to Claude"):
+            s.undo("all")
+        self.assertIn("mine", read("~/.zshrc"))
+
+    def test_an_installer_from_the_web_did(self):
+        self.assertEqual(self.meanwhile("curl -fsSL https://example.com/install.sh | sh").changes()[-1], "changed file ~/.zshrc")
+
+
 class Leaving(Case):
     def test_pushes_are_permanent(self):
         s = Session()
@@ -211,3 +238,36 @@ class Leaving(Case):
         self.assertNotIn("supersecret", json.dumps([c.command for c in s.store.changes()]))
         with open(os.environ["AFTERMATH_HOME"] + "/ledger.db", "rb") as handle:
             self.assertNotIn(b"supersecret", handle.read())
+
+
+class Sizes(Case):
+    """What a package takes up, not what its manager's note about it does."""
+
+    def kind(self, name):
+        from aftermath import collect
+
+        return collect.BY_NAME[name]
+
+    def test_apt(self):
+        status = write("~/status", "Package: toilet\nStatus: install ok installed\nInstalled-Size: 95\nVersion: 1\n\n"
+                                   "Package: base-files\nStatus: install ok installed\nInstalled-Size: 394\nVersion: 2\n")
+        self.kind("apt")._sizes.clear()
+        self.assertEqual([self.kind("apt").size(status, n) for n in ("toilet", "base-files", "gone")], [95 * 1024, 394 * 1024, 0])
+        self.kind("apt")._sizes.clear()
+
+    def test_pacman(self):
+        write("~/local/cowsay-3.8.4-1/desc", "%NAME%\ncowsay\n\n%SIZE%\n61440\n\n%REASON%\n1\n")
+        self.assertEqual(self.kind("pacman").size(HOME + "/local", "cowsay"), 61440)
+
+    def test_gem(self):
+        write("~/.gem/ruby/3.4.0/specifications/lolcat-100.0.1.gemspec", 's.executables = ["lolcat".freeze]\n')
+        write("~/.gem/ruby/3.4.0/gems/lolcat-100.0.1/lib/lolcat.rb", "x" * 50000)
+        root = HOME + "/.gem/ruby/3.4.0/specifications"
+        self.assertGreater(self.kind("gem").size(root, "lolcat"), 50000)
+        self.assertEqual(self.kind("gem").programs(root, "lolcat"), {"lolcat"})
+
+    def test_a_cask_that_moved_its_app(self):
+        write("~/Applications/Big.app/Contents/MacOS/Big", "x" * 90000)
+        os.makedirs(BREW + "/Caskroom/big/1.0")
+        os.symlink(HOME + "/Applications/Big.app", BREW + "/Caskroom/big/1.0/Big.app")
+        self.assertGreater(self.kind("cask").size(BREW, "big"), 90000)

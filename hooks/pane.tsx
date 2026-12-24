@@ -20,6 +20,8 @@ type Item = {
   command: string
   reason: string | null
   manual: string | null
+  /** Only its timing ties it to Claude, so it may be the user's own. */
+  unsure?: boolean
 }
 type Report = { items: Item[]; earlier: number }
 type Plan = {
@@ -191,6 +193,7 @@ export const register: Register = on => {
       </Box>
     )
     const groups = [...new Set(undoable.map(i => i.group))]
+    const sure = undoable.filter(i => !i.unsure)
     const size = bytes(items.reduce((sum, i) => sum + (i.size ?? 0), 0))
     return (
       <Box flexDirection="column" paddingX={1}>
@@ -213,8 +216,8 @@ export const register: Register = on => {
               <Text bold>{count(items.length)}</Text>
               <Text dimColor wrap="truncate-end">{`outside your repo${size ? `, ${size}` : ''}`}</Text>
             </Box>
-            {undoable.length > 1 && (
-              <Button key="all" label={`Undo all ${undoable.length}`} hotkey="a" onPress={() => consider($, undoable.map(i => String(i.id)))} />
+            {sure.length > 1 && (
+              <Button key="all" label={`Undo all ${sure.length}`} hotkey="a" onPress={() => consider($, sure.map(i => String(i.id)))} />
             )}
           </Box>
         )}

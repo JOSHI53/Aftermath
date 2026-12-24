@@ -154,11 +154,8 @@ class Tracker:
         added = {(f.kind, f.name): f for f in found if f.action == "added"}
         programs = set()
         for finding in found:
-            if finding.kind == "pip" and finding.action != "changed":
-                kind = collect.BY_NAME["pip"]
-                programs |= {os.path.basename(p) for p in kind.files(finding.root, finding.name) if "/bin/" in p}
-            elif finding.kind in ("volta", "go", "deno"):
-                programs.add(finding.name)
+            if finding.action != "changed" and finding.kind in collect.BY_NAME:
+                programs |= collect.BY_NAME[finding.kind].programs(finding.root, finding.name)
         out = []
         for finding in found:
             if finding.kind == "program" and finding.name in programs:
@@ -189,6 +186,8 @@ class Tracker:
                     score = 2
             if call["background"] and not score:
                 continue  # nothing links it to a command that is only idling in the background
+            if score < 2 and _is_someone_elses(finding, candidates):
+                continue
             if finding.dependency is None and score < 3 and finding.kind in ("gem", "rpm", "composer"):
                 named = any(_score(f, call["command"] or "", mentions[call["id"]]) >= 3 for f in found if f.kind == finding.kind)
                 finding.dependency = named
@@ -356,9 +355,9 @@ _FAMILY = {
     "pyenv": ("pyenv",), "uv-python": ("uv",), "rustup": ("rustup",), "extension": ("code", "cursor", "windsurf", "code-insiders"),
     "ollama": ("ollama",), "browser": ("playwright", "puppeteer", "cypress"), "hf": ("hf", "huggingface-cli"),
     "claude-plugin": ("claude",), "mcp": ("claude",), "cron": ("crontab",),
-    "container": ("docker", "podman", "docker-compose"), "image": ("docker", "podman", "docker-compose"),
-    "volume": ("docker", "podman", "docker-compose"), "network": ("docker", "podman", "docker-compose"),
 }
+_FAMILY.update(dict.fromkeys(docker.KINDS, ("docker", "docker-compose", "podman", "podman-compose", "nerdctl", "supabase", "devcontainer", "localstack",
+                                            "minikube", "k3d", "ddev", "lando", "tilt", "skaffold")))
 
 #: Which tools write which settings files.
 _SETTINGS_OF = (
@@ -367,6 +366,15 @@ _SETTINGS_OF = (
     ("/.cargo/", ("cargo", "rustup")), ("/pip.conf", ("pip", "pip3")), ("/.ssh/", ("ssh", "ssh-copy-id", "ssh-keyscan")),
     ("/.claude/", ("claude",)), ("/systemd/", ("systemctl",)), ("/LaunchAgents/", ("launchctl", "brew")), ("/.gemrc", ("gem",)),
 )
+
+
+def _is_someone_elses(finding, candidates):
+    """For what only the timing ties to a command: could you have done this in another window?"""
+    if finding.kind not in docker.KINDS and finding.kind != "file":
+        return False
+    if finding.kind in docker.KINDS and finding.action == "removed" and not (finding.kind == "volume" and not re.match(r"^[0-9a-f]{64}$", finding.name)):
+        return True  # `docker run --rm` ends like this all the time. Only a named volume is worth a mention.
+    return all(shell.explains_itself(call["command"] or "") for call in candidates)
 
 
 def _score(finding, command, mentions):
@@ -388,9 +396,7 @@ def _score(finding, command, mentions):
         base = os.path.basename(name)
         if base and base in command:
             return 3
-        if finding.kind == "program" and shell.installer_url(command):
-            return 2
-        if finding.kind == "home" and shell.installer_url(command):
+        if finding.kind != "app" and shell.installer_url(command):
             return 2
     tools = _FAMILY.get(finding.kind, ())
     if finding.kind == "file":

@@ -208,11 +208,12 @@ def _ask_before_undo(data, words):
     store, _ = _open()
     session = data["session_id"]
     try:
-        chosen = undo.choose(store, words, session)
+        aside = []
+        chosen = undo.choose(store, words, session, aside)
     except undo.UndoFailed as problem:
         return _decision("deny", "Aftermath: %s" % problem)
     lines, ready = [], {}
-    for plan in undo.plan_all(store, chosen):
+    for plan in undo.plan_all(store, chosen, aside):
         if not plan.possible:
             lines.append("- leave #%d %s: %s" % (plan.change.id, undo.describe(plan.change), plan.reason))
             continue

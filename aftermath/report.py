@@ -119,7 +119,7 @@ class Item:
         return {
             "id": change.id, "kind": change.kind, "group": self.group if self.section != PERMANENT else "Left the machine",
             "label": self.label, "title": self.title, "detail": self.detail, "action": change.action, "section": self.section,
-            "size": self.size, "command": self.command, "certain": bool(change.certain), "session": change.session, "when": change.created,
+            "size": self.size, "command": self.command, "certain": bool(change.certain), "unsure": undo.is_unsure(change), "session": change.session, "when": change.created,
             "steps": [s.text for s in plan.steps] if plan else [], "warning": plan.warning if plan else None,
             "reason": plan.reason if plan else None, "manual": plan.manual if plan else None,
             "dependencies": [c.name for c in self.extra], "tool_use_id": change.tool_use_id,

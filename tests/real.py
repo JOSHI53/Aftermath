@@ -115,6 +115,9 @@ def check(name, command, expected, inventories):
         problems.append("the report has %d lines, expected %d: %s" % (len(titles), len(expected), titles))
     if name.startswith("server") and items and ":%d" % PORT not in items[0]["detail"]:
         problems.append("the port is missing: %s" % items[0]["detail"])
+    for item in items:
+        if item["group"] == "Packages" and (item["size"] or 0) <= 4096:
+            problems.append("%s: %s bytes is not the size of a package" % (item["title"], item["size"]))
     code, out, err = clean_up(items, "undo")
     if code or "Left alone" in out:
         problems.append("undo had trouble:\n%s" % (out + err)[-1500:])

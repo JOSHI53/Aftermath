@@ -65,6 +65,55 @@ class Docker(Case):
         self.assertEqual(s.run("docker volume create data"), ["added volume data"])
 
 
+class SomeoneElses(Case):
+    """You use Docker in another window while Claude works."""
+
+    def meanwhile(self, session, command, mine):
+        """My own command runs while Claude's does."""
+        call = session.before(command)
+        os.system(mine)
+        session.after(call, command)
+        return session.changes()
+
+    def setUp(self):
+        super().setUp()
+        fake_docker.start(self, images=[{"Id": "sha256:postgres:17", "RepoTags": ["postgres:17"], "Size": 1}])
+        os.system("docker run -d --name old postgres:17; docker volume create kept")
+        self.session = Session()
+
+    def test_a_command_that_could_not_have_done_it(self):
+        for command in ("npm install", "git commit -am x && git log", "npm i -g cowsay", "sleep 5; ls"):
+            self.assertEqual(self.meanwhile(self.session, command, "docker run -d --name mine postgres:17"), [], command)
+            self.assertEqual(self.meanwhile(self.session, command, "docker rm -f mine"), [], command)
+
+    def test_a_container_that_ends_is_no_loss(self):
+        self.assertEqual(self.meanwhile(self.session, "npm test", "docker rm -f old"), [])
+        self.assertEqual(self.session.run("docker volume rm kept"), ["removed volume kept"])
+
+    def test_a_script_might_have(self):
+        from aftermath import undo
+
+        self.meanwhile(self.session, "./setup.sh", "docker run -d --name mine postgres:17")
+        self.session.run("npm i -g cowsay")
+        self.assertEqual(self.session.changes(), ["added container mine (inferred)", "added npm cowsay"])
+        # `all` leaves it for me to decide, and says so
+        aside = []
+        chosen = undo.choose(self.session.store, ["all"], "session-1", aside)
+        plans = undo.plan_all(self.session.store, chosen, aside)
+        self.assertEqual([(p.change.kind, p.possible) for p in plans], [("npm", True), ("container", False)])
+        self.assertEqual((plans[1].reason, plans[1].manual), ("only its timing ties it to Claude", "If it isn't yours: aftermath undo 1"))
+        self.assertEqual(self.session.undo(), (["added npm cowsay"], []))
+        with self.assertRaisesRegex(undo.UndoFailed, "undo by number what isn't yours: #1 container mine"):
+            undo.choose(self.session.store, ["all"], "session-1")
+        # by number it goes, with a warning
+        plan = undo.plan_all(self.session.store, undo.choose(self.session.store, ["1"], "session-1"))[0]
+        self.assertEqual(plan.warning, "may be yours (only its timing ties it to Claude) and deletes anything stored inside the container")
+        self.assertEqual(self.session.undo("1"), (["added container mine (inferred)"], []))
+
+    def test_naming_it_or_docker_is_reason_enough(self):
+        self.assertEqual(self.meanwhile(self.session, "supabase start", "docker run -d --name db postgres:17"), ["added container db"])
+
+
 class Answers(Case):
     def test_chunked_and_line_by_line_answers(self):
         self.assertEqual(docker._dechunk(b"4\r\nwiki\r\n5;x=1\r\npedia\r\n0\r\n\r\n"), b"wikipedia")

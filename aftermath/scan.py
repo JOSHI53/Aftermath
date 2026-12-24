@@ -169,7 +169,10 @@ def find_installed(calls):
                 call, named = windows.at(born, kind.name, name)
                 if call is not None:
                     out.append(Found(_change(kind.name, root, name, {"version": version}, not named and kind.is_dependency(root, name, version)), call, named))
-    return _fold(out)
+    commands = set()
+    for item in out:
+        commands |= collect.BY_NAME[item.change.kind].programs(item.change.root, item.change.name)
+    return _fold([i for i in out if i.change.kind != "program" or i.change.name not in commands])
 
 
 def _fold(found):

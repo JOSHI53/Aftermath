@@ -654,6 +654,27 @@ def only_reads(segment):
     return name in READ_ONLY and name not in ("source", ".")
 
 
+# Commands that say all they do: none starts a container, or edits a settings file it doesn't name.
+_SAYS_ALL = {
+    "git", "gh", "curl", "wget", "cp", "mv", "rm", "rmdir", "mkdir", "touch", "chmod", "chown", "ln", "sed", "perl", "patch", "tee",
+    "tar", "zip", "unzip", "gzip", "gunzip", "rsync", "scp", "ssh", "kill", "pkill", "killall", "tsc", "eslint", "prettier", "ruff", "black",
+    "mypy", "sqlite3", "psql", "ffmpeg", "convert",
+}
+_FETCHES = {"install", "i", "ci", "add", "update", "upgrade", "up", "remove", "uninstall", "rm", "ls", "list", "view", "info", "outdated", "audit",
+            "sync", "lock", "venv", "build", "check", "clippy", "fmt", "vet", "mod", "get", "fetch", "pip", "freeze", "show", "search"}
+_MANAGERS = {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "cargo", "go", "brew", "apt", "apt-get", "gem", "poetry", "bundle", "composer"}
+
+
+def explains_itself(command):
+    """True when a new container or an edited dotfile can't be this command's doing.
+
+    `npm install` and `git commit` can't have. `npm test` or `./setup.sh` might.
+    """
+    segments = parse(command)
+    return bool(segments) and all(
+        only_reads(s) or s.name in _SAYS_ALL or s.name in _MANAGERS and (len(s.argv) < 2 or s.argv[1] in _FETCHES) or _segment_packages(s) for s in segments)
+
+
 def writes_a_file(segment):
     """Does it redirect its output into a file?"""
     return any(op not in ("<", "<<", "<<<", "<<-", "<&") and not harmless_target(target, op) for op, target in segment.redirects)

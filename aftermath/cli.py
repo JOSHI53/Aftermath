@@ -131,11 +131,12 @@ def undo_command(argv):
         else:
             words.append("all")
     try:
-        chosen = undo.choose(store, words, session)
+        aside = []
+        chosen = undo.choose(store, words, session, aside)
     except undo.UndoFailed as problem:
         return _problem(str(problem), as_json)
 
-    plans = undo.plan_all(store, chosen)
+    plans = undo.plan_all(store, chosen, aside)
     if planning or interactive:
         if as_json:
             print(json.dumps({"changes": [_plan_dict(p) for p in plans]}))
