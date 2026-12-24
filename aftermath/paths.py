@@ -101,9 +101,11 @@ def spread(pattern):
 
 
 def on_path():
-    """The folders on PATH, without the Windows ones that WSL adds: those are slow to look at, and nothing in them belongs to this side."""
-    folders = dict.fromkeys((os.environ.get("PATH") or "").split(os.pathsep))
-    return [f for f in folders if f and not (f.startswith("/mnt/") and f[6:7] in ("", "/"))]
+    """The folders on PATH. WSL adds the Windows ones, which are slow to look at and hold nothing for this side."""
+    folders = [f for f in dict.fromkeys((os.environ.get("PATH") or "").split(os.pathsep)) if f]
+    if "microsoft" in os.uname().release.lower():
+        folders = [f for f in folders if not f.startswith("/mnt/")]
+    return folders
 
 
 def names(folder):

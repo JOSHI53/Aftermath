@@ -360,6 +360,14 @@ class Looking(Case):
             asked = asked_for(lambda: s.tracker.observe("npm test"))
         self.assertEqual({p: n for p, n in asked.items() if n > 6}, {})
 
+    def test_wsl_is_not_asked_about_windows(self):
+        from aftermath import paths
+
+        with mock.patch.dict(os.environ, PATH="/usr/bin::/mnt/c/Windows/system32:/mnt/d/tools:/usr/bin"):
+            self.assertEqual(paths.on_path(), ["/usr/bin", "/mnt/c/Windows/system32", "/mnt/d/tools"])
+            with mock.patch("os.uname", lambda: mock.Mock(release="5.15.167.4-microsoft-standard-WSL2")):
+                self.assertEqual(paths.on_path(), ["/usr/bin"])
+
     def test_a_mac_is_never_asked_what_is_in_slash_home(self):
         """There /home belongs to the automounter. A look inside took 60 ms, and there were six of them."""
         code = """if True:
