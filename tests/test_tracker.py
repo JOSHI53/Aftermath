@@ -195,6 +195,98 @@ class Files(Case):
         self.assertEqual(s.run("mkdir ~/scratch; npm i -g cowsay chalk"), ["added npm chalk"])
 
 
+class WhatACommandCanDo(Case):
+    """Only a command that could have done it counts as proof."""
+
+    def split(self, cases, action="added"):
+        from aftermath import tracker
+
+        return {(kind, command): tracker.uses_its_tool(kind, command, action=action) for kind, commands in cases.items() for command in commands.split("; ")}
+
+    def test_these_can_add_things_they_do_not_name(self):
+        for case, answer in self.split({
+            "brew": "brew bundle; brew upgrade; sudo -u me brew bundle --file=x; bash -c 'brew bundle'", "npm": "npm i -g .; npm link; npm -g update",
+            "yarn": "yarn global add x", "bun": "bun add -g x", "pnpm": "pnpm add -g x", "volta": "volta install node", "pipx": "pipx upgrade-all",
+            "pip": "pip install -r x.txt; python3 -m pip install .; pip3.12 install -e .; uv pip install --system x", "uv": "uv tool upgrade --all",
+            "uv-python": "uv run x.py; uvx ruff", "cargo": "cargo install --path .; cargo +nightly install --path .", "rustup": "cargo build", "go": "go install ./...",
+            "gem": "bundle install; bundle; gem update", "composer": "composer global update", "dotnet": "dotnet tool update -g x", "deno": "deno install -g x",
+            "apt": "apt-get install -y -f; sudo apt upgrade; dpkg -i x.deb", "pacman": "pacman -Syu; yay", "rpm": "dnf group install x; rpm -Uvh x.rpm",
+            "node": "nvm install --lts", "extension": "code --install-extension x", "ollama": "ollama run llama3", "hf": "hf download a/b",
+            "browser": "npx playwright install; npm i puppeteer", "cron": "crontab x; (crontab -l && echo x) | crontab -", "mcp": "claude mcp add x y",
+            "container": "docker compose -f x.yml up -d; docker run nginx; supabase start", "volume": "docker run postgres", "image": "docker build .",
+        }).items():
+            self.assertTrue(answer, case)
+
+    def test_these_cannot(self):
+        for case, answer in self.split({
+            "brew": "brew list; brew uninstall x; brew services list; echo brew install", "npm": "npm test; npm run dev; npm install; npm ls -g; npm uninstall -g x",
+            "yarn": "yarn; yarn global remove x", "pip": "pip list; pip uninstall -y x", "cargo": "cargo build", "go": "go build; go test ./...", "uv": "uv run x; uv tool list",
+            "gem": "bundle exec rake; gem list", "apt": "apt list; dpkg -l; apt-get remove x", "pacman": "pacman -Q; pacman -Rns x", "node": "nvm use 20",
+            "extension": "code .; code --uninstall-extension x", "ollama": "ollama list; ollama rm x", "browser": "npx playwright test", "cron": "crontab -l",
+            "container": "docker ps; docker logs -f x; docker exec db npm i -g x; docker compose -f x.yml logs; docker stop x; docker compose down; supabase status",
+            "claude-plugin": "claude -p hi", "mcp": "claude mcp list",
+        }).items():
+            self.assertFalse(answer, case)
+
+    def test_removals(self):
+        for case, answer in self.split({"brew": "brew uninstall x; brew bundle cleanup", "npm": "npm rm -g x", "container": "docker compose down; docker system prune"}, "removed").items():
+            self.assertTrue(answer, case)
+
+    def test_settings_files(self):
+        from aftermath import tracker
+
+        for path, can, cannot in (
+            (".npmrc", "npm config set x y", "npm test"), (".gitconfig", "git config --global x y", "git commit -m x"), (".gitconfig", "gh auth login", "gh pr create"),
+            (".docker/config.json", "docker login", "docker ps"), (".aws/config", "aws configure sso", "aws s3 ls"), (".zshrc", "conda init zsh", "npm install"),
+            (".kube/config", "minikube start", "kubectl apply -f x"), (".profile", "rustup-init -y", "cargo build"), (".claude/settings.json", "claude mcp add x", "npm test"),
+        ):
+            self.assertTrue(tracker.uses_its_tool("file", can, HOME + "/" + path), can)
+            self.assertFalse(tracker.uses_its_tool("file", cannot, HOME + "/" + path), cannot)
+
+    def test_naming_a_file_to_read_it_is_no_proof(self):
+        from aftermath import tracker
+
+        for command in ("echo x >> ~/.zshrc", "grep x ~/.zshrc || echo x >> ~/.zshrc", "python3 - <<'E'\nopen('/h/.zshrc', 'a')\nE"):
+            self.assertTrue(tracker.names_it("/h/.zshrc", command), command)
+        for command in ("cat ~/.zshrc && npm test", "source ~/.zshrc && npm test", "vim ~/.zshrc_old"):
+            self.assertFalse(tracker.names_it("/h/.zshrc", command), command)
+        self.assertTrue(tracker.names_it("/h/.ssh/config", "echo x >> ~/.ssh/config"))
+        self.assertFalse(tracker.names_it("/h/.ssh/config", "npm config set x y"))
+
+
+class MyOwnInstalls(Case):
+    """I install something in another window while Claude works."""
+
+    def meanwhile(self, command, mine):
+        os.makedirs(HOME + "/.local/bin", exist_ok=True)
+        s = Session()
+        call = s.before(command)
+        os.system(mine)
+        s.after(call, command)
+        return s
+
+    def test_new_folders_and_programs(self):
+        mine = "mkdir ~/mine; echo x > ~/.local/bin/mine"
+        for command in ("npm install", "git commit -am x", "brew install jq"):
+            self.assertEqual(self.meanwhile(command, mine).changes(), [], command)
+            os.system("rm -r ~/mine ~/.local/bin/mine")
+        for number, command in enumerate(("npm test", "tar xf x.tgz -C ~", "./setup.sh")):
+            session = self.meanwhile(command, mine)
+            self.assertEqual(sorted(session.changes()), ["added home mine (inferred)", "added program mine (inferred)"], command)
+            session.undo("mine")
+
+    def test_a_package(self):
+        from aftermath import undo
+
+        s = self.meanwhile("npm test", "brew install tree")
+        self.assertEqual(s.changes(), ["added brew tree (inferred)"])
+        with self.assertRaisesRegex(undo.UndoFailed, "only the timing ties these to Claude, so undo by number what isn't yours: #1 Homebrew tree"):
+            s.undo("all")
+        self.assertEqual(s.undo("tree"), (["added brew tree (inferred)"], []))
+        # a script may well have
+        self.assertEqual(self.meanwhile("./setup.sh", "brew install tree").undo("all"), (["added brew tree (inferred)"], []))
+
+
 class MyOwnEdits(Case):
     """I edit a dotfile by hand while Claude works."""
 

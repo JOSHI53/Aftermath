@@ -101,14 +101,15 @@ def _linux():
     return table
 
 
-_PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
+_PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
 
 
 def _parse_ps(text):
     for line in text.splitlines():
         match = _PS_LINE.match(line)
-        if match:
-            yield int(match.group(1)), int(match.group(2)), " ".join(match.group(3).split()), match.group(4)
+        # Z is a process that has ended and that its parent hasn't asked about yet.
+        if match and not match.group(3).startswith("Z"):
+            yield int(match.group(1)), int(match.group(2)), " ".join(match.group(4).split()), match.group(5)
 
 
 def _run(argv, timeout=4):
@@ -124,7 +125,7 @@ def _run(argv, timeout=4):
 
 def _mac():
     table = {}
-    columns = ["-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-o", "command="]
+    columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "command="]
     for pid, ppid, start, command in _parse_ps(_run(["ps", "-axww"] + columns)):
         try:
             started = time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y"))
@@ -235,7 +236,7 @@ def short_command(argv, limit=90):
     for index, word in enumerate(argv):
         if index == 0 or (word.startswith("/") and ("/node_modules/" in word or "/bin/" in word)):
             word = os.path.basename(word)
-        words.append(word)
+        words.append("python" if index == 0 and word == "Python" else word)  # what Homebrew's Python calls itself
     text = " ".join(words)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 

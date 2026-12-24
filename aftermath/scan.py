@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-from . import collect, docker, files, paths, procs, report, shell, undo
+from . import collect, docker, files, paths, procs, report, shell, tracker, undo
 from .store import Change
 
 
@@ -99,8 +99,6 @@ def _finish(calls, line):
 # Matching
 # --------------------------------------------------------------------------
 
-# A command that doesn't name the package must at least look able to install one.
-_MAY_INSTALL = re.compile(r"\b(install|add|setup|bootstrap|upgrade|update|curl|wget|make|just|init|npx|uvx|dlx|doctor|brew|apt|npm|pip|sh|bash)\b|\.sh\b")
 _LAST_RESORT = 900  # seconds a command without a recorded end is assumed to run
 
 
@@ -124,7 +122,8 @@ class Windows:
                 continue
             if self._names(call, kind, name):
                 return call, True
-            if best is None and _MAY_INSTALL.search(call.text):
+            # One that doesn't name it must at least look able to have brought it.
+            if best is None and (tracker.uses_its_tool(kind, call.text) or tracker.may_have_brought(kind, call.text)):
                 best = call
         return (best, False) if best else (None, False)
 
@@ -134,7 +133,7 @@ class Windows:
             self.mentions[key] = {(m.kind, m.name) for m in shell.packages(call.text)}
         if (kind, name) in self.mentions[key] or (kind, "*") in self.mentions[key]:
             return True
-        return kind in ("program", "home") and name in call.text
+        return kind in ("program", "home", "app") and tracker.names_it(name, call.text)
 
 
 class Found:

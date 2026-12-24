@@ -626,6 +626,66 @@ READ_ONLY = {
 _GIT_READ = {"status", "log", "diff", "show", "branch", "rev-parse", "blame", "remote", "ls-files", "describe", "grep",
              "shortlog", "reflog", "cat-file", "ls-tree", "ls-remote", "rev-list", "merge-base", "show-ref", "for-each-ref"}
 
+# Tools that can both look and change things: the groups their subcommands come in, and those that only look.
+_SUBCOMMANDS = {
+    "docker": ("compose container image volume network system builder buildx context stack service",
+               "ps logs images inspect stats top port version info events history diff search ls list config df -v"),
+    "brew": ("services", "list ls info abv search deps uses leaves outdated desc home log cat config doctor shellenv --prefix --cellar --caskroom "
+                         "--cache --repository -v"),
+    "npm": ("config", "ls list ll view info show outdated why explain root prefix bin whoami ping search help get -v"),
+    "pnpm": ("config", "ls list ll why outdated root bin view info get -v"),
+    "yarn": ("config global", "why outdated info get -v"),
+    "pip": ("config cache", "list show freeze check index debug help get -V"),
+    "uv": ("tool pip python cache", "list show freeze tree check dir find help -V"),
+    "pipx": ("", "list environment"),
+    "cargo": ("", "tree search metadata info -V"),
+    "rustup": ("toolchain component target", "show list which -V"),
+    "go": ("", "version list doc vet"),
+    "gem": ("", "list info search which environment -v"),
+    "node": ("", "-v"), "python": ("", "-V"), "ruby": ("", "-v"),
+    "apt": ("", "list show search policy"), "apt-cache": ("", "show search policy depends rdepends"),
+    "dpkg": ("", "-l -L -s -S --list --listfiles --status --search --print-architecture"),
+    "snap": ("", "list info find"), "flatpak": ("", "list info search"),
+    "gh": ("pr issue run repo release auth workflow gist label cache secret variable", "view list status diff checks watch search"),
+    "kubectl": ("config", "get describe logs top explain version api-resources cluster-info events view get-contexts current-context"),
+    "systemctl": ("", "status show cat list-units list-unit-files list-timers is-active is-enabled is-failed"),
+    "launchctl": ("", "list print"), "crontab": ("", "-l"), "journalctl": ("", "-u -f -n -b -e -x"),
+    "ollama": ("", "list ls ps show"), "claude": ("mcp plugin", "list get -v"),
+    "supabase": ("", "status"), "minikube": ("", "status ip logs version"),
+}
+_DOCKERS = {"docker", "podman", "nerdctl", "docker-compose", "podman-compose"}
+_ALIASES = dict(dict.fromkeys(_DOCKERS, "docker"), pip3="pip", python3="python", gem3="gem", **{"apt-get": "apt"})
+_VALUED = {
+    "docker": ("-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "-f", "--file", "-p", "--project-name", "--profile", "--env-file",
+               "--project-directory", "--progress"),
+    "kubectl": ("-n", "--namespace", "--context", "--kubeconfig"), "npm": ("--prefix", "-C"), "pnpm": ("-C", "--dir"),
+}
+# Words that only take something away, and what Docker does with things that are already there.
+_TAKES_AWAY = {"uninstall", "remove", "rm", "un", "unlink", "r", "purge", "autoremove", "erase", "cleanup", "prune", "down", "rmi", "untap", "delete"}
+_DOCKER_KEEPS = {"exec", "cp", "attach", "login", "logout", "push", "wait", "start", "restart", "stop", "kill", "pause", "unpause", "rename", "tag",
+                 "save", "export"}
+
+
+def verb(segment):
+    """What a command asks of its tool: `docker compose -f x.yml up -d` -> `up`, `uv tool install x` -> `install`."""
+    tool = _ALIASES.get(segment.name, segment.name)
+    groups = _SUBCOMMANDS.get(tool, ("tool global",))[0].split()
+    _, words = _split(segment.argv[1:], _VALUED.get(tool, ()))
+    while len(words) > 1 and words[0] in groups:
+        words = words[1:]
+    return words[0] if words else ""
+
+
+def leaves_docker_alone(segment):
+    """`docker exec` and `docker logs` make no container, image, volume or network."""
+    return segment.name in _DOCKERS and (verb(segment) in _DOCKER_KEEPS or only_reads(segment))
+
+
+def only_takes_away(segment):
+    """`brew uninstall x` can't have added anything."""
+    return verb(segment) in _TAKES_AWAY or any(a.startswith(("--uninstall", "--remove")) or a.startswith("-R") and segment.name in ("pacman", "yay", "paru")
+                                               for a in segment.argv[1:])
+
 
 def is_read_only(command):
     """True when every part of the command is known to change nothing."""
@@ -651,6 +711,12 @@ def only_reads(segment):
         return not any(a.startswith("-i") or a == "--inplace" for a in args)
     if name == "sort":
         return not any(a.startswith(("-o", "--output")) for a in args)
+    if len(args) == 1 and args[0] in ("--version", "--help") and "/" not in segment.argv[0]:
+        return True
+    known = _SUBCOMMANDS.get(_ALIASES.get(name, name))
+    if known and args:
+        looks = known[1].split()
+        return args[0] in looks or verb(segment) in looks
     return name in READ_ONLY and name not in ("source", ".")
 
 
@@ -665,14 +731,40 @@ _FETCHES = {"install", "i", "ci", "add", "update", "upgrade", "up", "remove", "u
 _MANAGERS = {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "cargo", "go", "brew", "apt", "apt-get", "gem", "poetry", "bundle", "composer"}
 
 
-def explains_itself(command):
+def _says_all(segment):
+    return bool(only_reads(segment) or segment.name in _SAYS_ALL or _segment_packages(segment)
+                or segment.name in _MANAGERS and (len(segment.argv) < 2 or segment.argv[1] in _FETCHES)
+                or leaves_docker_alone(segment))
+
+
+def explains_itself(command, files=False):
     """True when a new container or an edited dotfile can't be this command's doing.
 
     `npm install` and `git commit` can't have. `npm test` or `./setup.sh` might.
+    With `files`, the question is about any new file or folder, and unpacking an
+    archive is a reason too.
     """
     segments = parse(command)
-    return bool(segments) and all(
-        only_reads(s) or s.name in _SAYS_ALL or s.name in _MANAGERS and (len(s.argv) < 2 or s.argv[1] in _FETCHES) or _segment_packages(s) for s in segments)
+    return bool(segments) and all(_says_all(s) and not (files and _unpacks(s)) for s in segments)
+
+
+def _unpacks(segment):
+    """Does it write files under names it doesn't mention?"""
+    return segment.name in ("tar", "unzip", "cp", "mv", "rsync", "scp", "curl", "wget") or segment.name in ("git", "gh") and "clone" in segment.argv
+
+
+_INSTALLS = re.compile(r"(?<![\w-])(?:(?:re)?install|setup|bootstrap|provision|upgrade|update|make|just|task|init|npx|uvx|dlx|doctor|bundle|sync|deps|"
+                       r"sh|bash|zsh|ansible-playbook|chezmoi|devbox|mise|asdf)(?![\w-])|\.sh\b|^yarn$|^(?:npm|pnpm|yarn|bun) (?:i|ci|add|up)\b")
+
+
+def may_install(command):
+    """True when a package that a command doesn't name could well be its doing.
+
+    `./setup.sh`, `make deps` and `npm install` (it runs install scripts) may bring
+    more. `npm test` doesn't, and `brew install jq` says what it brings.
+    """
+    return any(_INSTALLS.search(" ".join([s.name] + s.argv[1:])) for s in parse(command)
+               if not (only_reads(s) or s.name in _SAYS_ALL or _segment_packages(s)))
 
 
 def writes_a_file(segment):

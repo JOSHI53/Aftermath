@@ -418,10 +418,35 @@ class FindingTools(Case):
         write("~/.cargo/.crates.toml", '[v1]\n"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index)" = ["rg"]\n')
         s.after(call, "cargo install ripgrep")
         self.assertEqual(s.changes(), ["added cargo ripgrep"])
-        self.assertEqual(steps(s), ["the cargo command wasn't found"])
+        with mock.patch.object(undo, "_TOOLS", ()):  # this machine may have a cargo of its own
+            self.assertEqual(steps(s), ["the cargo command wasn't found"])
         os.chmod(write("~/.cargo/bin/cargo", "#!/bin/sh\nrustup-check || exit 1\n: > ~/.cargo/.crates.toml\n"), 0o755)
         os.chmod(write("~/.local/bin/rustup-check", "#!/bin/sh\nexit 0\n"), 0o755)
-        self.assertEqual(s.undo(), (["added cargo ripgrep"], []))
+        with mock.patch.object(undo, "_TOOLS", ()):
+            self.assertEqual(s.undo(), (["added cargo ripgrep"], []))
+
+
+class Links(Case):
+    """`rm` of a link loses nothing but where it pointed."""
+
+    def setUp(self):
+        super().setUp()
+        self.link = HOME + "/.local/bin/tool"
+        os.makedirs(os.path.dirname(self.link))
+        os.symlink("/opt/tool/bin/tool", self.link)
+        self.session = Session()
+        self.assertEqual(self.session.run("rm ~/.local/bin/tool"), ["removed program tool"])
+
+    def test_it_is_made_again(self):
+        self.assertEqual(steps(self.session), ["link ~/.local/bin/tool to /opt/tool/bin/tool again"])
+        self.assertEqual(self.session.undo(), (["removed program tool"], []))
+        self.assertEqual(os.readlink(self.link), "/opt/tool/bin/tool")
+
+    def test_what_took_its_place_stays(self):
+        write(self.link, "mine")
+        self.session.run("true x")
+        self.session.undo("1")
+        self.assertEqual(read(self.link), "mine")
 
 
 class Complete(Case):
@@ -434,7 +459,7 @@ class Complete(Case):
             self.assertIn(kind.name, report._NOUNS, "its name in reports is missing from _NOUNS in report.py")
             if kind.name in ("program", "app", "home"):
                 continue  # anything can put these there
-            self.assertIn(kind.name, tracker._FAMILY, "the command it belongs to is missing from _FAMILY in tracker.py")
+            self.assertIn(kind.name, tracker._DONE_BY, "the command it belongs to is missing from _DONE_BY in tracker.py")
             change = Change({"id": 1, "session": "s", "kind": kind.name, "root": HOME + "/lib/node_modules", "name": "x", "action": "added", "certain": 1})
             with mock.patch.object(undo, "status", return_value=undo.STILL):
                 plan = undo.plan(change)

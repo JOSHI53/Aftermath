@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from unittest import mock
 
 from .support import BREW, HOME, NPM, PROJECT, Case, write
 
@@ -31,29 +32,42 @@ class Transcripts(Case):
             self.lines.append({"type": "user", "timestamp": stamp(end), "sessionId": session, "cwd": cwd, "message": {
                 "role": "user", "content": [{"tool_use_id": identifier, "type": "tool_result", "content": "done", "is_error": error}]}})
 
+    def ran(self, command, said=None):
+        """Run a command now, and note down that Claude ran it, or `said` in its place."""
+        start = time.time()
+        os.system(command)
+        self.call(said or command, start - 1, time.time())
+
     def save(self, name="-code-app/s1.jsonl"):
         write(paths.CLAUDE_DIR + "/projects/" + name, "".join(json.dumps(l, separators=(",", ":")) + "\n" for l in self.lines))
 
     def found(self):
         self.save()
-        return {report.Item(f.change, None).title: f for f in scan.scan()["found"]}
+        found = {report.Item(f.change, None).title: f for f in scan.scan()["found"]}
+        found.pop("~/code", None)  # the project itself is just as new
+        return found
 
 
 class Finding(Transcripts):
     def test_a_named_install(self):
-        now = time.time()
-        os.system("brew install jq")
-        self.call("brew install jq", now - 1, now + 1)
+        self.ran("brew install jq")
         found = self.found()
         self.assertEqual(list(found), ["jq"])
         self.assertTrue(found["jq"].named)
         self.assertEqual([d.name for d in found["jq"].dependencies], ["oniguruma"])
 
     def test_an_install_inside_a_script(self):
-        now = time.time()
-        os.system("npm i -g cowsay")
-        self.call("./setup.sh", now - 1, now + 1)
+        self.ran("npm i -g cowsay", "./setup.sh")
         self.assertFalse(self.found()["cowsay"].named)
+
+    def test_a_folder_i_made_meanwhile(self):
+        """On a Mac, `scan` also looks at new folders at the top of the home folder."""
+        with mock.patch.object(paths, "MAC", True):
+            for command in ("npm i -g cowsay", "npm install", "git pull", "npm test"):
+                self.ran("npm i -g cowsay; mkdir -p ~/mine", command)
+                self.assertNotIn("~/mine", self.found(), command)
+            self.ran("true", "./install.sh")
+            self.assertIn("~/mine", self.found())
 
     def test_installs_outside_any_command_are_mine(self):
         now = time.time()
@@ -69,13 +83,12 @@ class Finding(Transcripts):
             write("~/.local/bin/" + command, "x")
         write(site + "/METADATA", "Name: fonttools\nVersion: 4.69.1\n")
         write(site + "/RECORD", "../../../bin/ttx,sha256=x,900\n../../../bin/pyftsubset,sha256=x,900\nfontTools/__init__.py,sha256=x,30000\n")
-        self.call("pip install --user fonttools", now - 1, now + 1)
+        self.call("./setup.sh", now - 1, time.time())
         self.assertEqual(sorted(self.found()), ["fonttools", "~/.local/bin/other"])
 
     def test_a_command_that_cannot_install_is_not_blamed(self):
-        now = time.time()
-        os.system("npm i -g cowsay")
-        self.call("sleep 5", now - 1, now + 5)
+        for command in ("sleep 5", "npm test", "git commit -m 'install things'"):
+            self.ran("npm i -g cowsay", command)
         self.assertEqual(self.found(), {})
 
     def test_an_install_in_the_background(self):
@@ -118,9 +131,8 @@ class Finding(Transcripts):
 class Showing(Transcripts):
     def setUp(self):
         super().setUp()
+        self.ran("brew install jq && npm i -g acme-secret-tool", "brew install jq && npm i -g acme-secret-tool --token hunter2hunter2")
         now = time.time()
-        os.system("brew install jq && npm i -g acme-secret-tool")
-        self.call("brew install jq && npm i -g acme-secret-tool --token hunter2hunter2", now - 1, now + 1)
         self.call("git push && git push --force", now + 2, now + 3)
         self.save()
 

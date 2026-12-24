@@ -11,7 +11,7 @@ import shlex
 import shutil
 import subprocess
 
-from . import collect, docker, files, paths, procs
+from . import collect, docker, files, paths, procs, tracker
 
 STILL, GONE, UNKNOWN = "still there", "gone", "unknown"
 
@@ -155,12 +155,15 @@ def status(change, look=None):
 
 
 def is_unsure(change):
-    """Only the timing ties it to Claude, and it could hold your own work.
+    """Only the timing ties it to Claude, so `all` leaves it for you to pick out.
 
-    A package that turns out to be yours is installed again in a moment. A
-    database or a dotfile isn't, so `all` leaves those for you to pick out.
+    A package that turned up while `./setup.sh` ran most likely came from it, and
+    is quickly installed again. While `npm test` ran, it was probably you. With a
+    database or a dotfile, guessing is never worth it.
     """
-    return not change.certain and change.kind in docker.KINDS + ("file", "home", "program", "app", "cron")
+    if change.certain or change.kind == "process" or change.kind in PERMANENT:
+        return False
+    return change.kind in tracker.LOOSE or not tracker.may_have_brought(change.kind, change.command or "")
 
 
 def plan(change, siblings=(), look=None, quick=False, going=()):
@@ -305,9 +308,12 @@ def _stop_service(result, path):
 
 def _plan_loose(result, change):
     kind = collect.BY_NAME[change.kind]
+    path = kind.location(change.root, change.name)
+    was = (change.before or {}).get("version") or ""
+    if change.action == "removed" and was.startswith("-> "):
+        return _plan_link(result, path, was[3:])
     if change.action != "added":
         return result.refuse("no copy was kept" if change.action == "removed" else "the earlier version isn't known")
-    path = kind.location(change.root, change.name)
     if not os.path.lexists(path):
         return result.refuse("it's already gone")
     if change.kind in ("browser", "hf"):
@@ -316,6 +322,15 @@ def _plan_loose(result, change):
         return result.refuse("it needs an administrator", "sudo rm -r %s" % shlex.quote(path))
     return result.do("move %s to Aftermath's trash" % paths.tilde(path),
                      lambda: "moved to %s" % paths.tilde(files.to_trash(path, "change-%s" % change.id)))
+
+
+def _plan_link(result, path, target):
+    """A deleted link holds nothing but where it pointed, so it can always be made again."""
+    if os.path.lexists(path):
+        return result.refuse("something else has that name now")
+    if not os.access(os.path.dirname(path), os.W_OK):
+        return result.refuse("it needs an administrator", shlex.join(["sudo", "ln", "-s", target, path]))
+    return result.do("link %s to %s again" % (paths.tilde(path), paths.tilde(target)), lambda: os.symlink(target, path))
 
 
 def _delete_download(path, root):
@@ -372,14 +387,17 @@ def _plan_docker(result, change, siblings):
     return result.run([engine, "network", "rm", info.get("name") or change.name])
 
 
+#: Where these tools live besides the home folder.
+_TOOLS = ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/go/bin", "/snap/bin")
+
+
 def _search_path(*first):
     """PATH, then the usual homes of these tools.
 
     An app started from the desktop gets a PATH without Homebrew or Cargo in it,
     and so do the hooks of a Claude Code it starts.
     """
-    usual = ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/go/bin", "/snap/bin"]
-    usual += [os.path.join(paths.HOME, p) for p in (
+    usual = list(_TOOLS) + [os.path.join(paths.HOME, p) for p in (
         ".local/bin", ".cargo/bin", ".bun/bin", ".volta/bin", ".deno/bin", "go/bin", ".rbenv/shims", ".pyenv/bin", ".pyenv/shims",
         "Library/pnpm", ".local/share/pnpm", ".composer/vendor/bin", ".dotnet/tools", ".docker/bin", ".orbstack/bin", ".rd/bin")]
     return os.pathsep.join(list(first) + [os.environ.get("PATH") or os.defpath] + usual)

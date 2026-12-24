@@ -34,7 +34,7 @@ entries. This is all there is for `dotnet tool`:
 | Where | What to add |
 |---|---|
 | `ALL` in `aftermath/collect.py` | where to look: `FolderKind("dotnet", "dotnet tool", lambda: _home(".dotnet/tools/.store"))` |
-| `_FAMILY` in `aftermath/tracker.py` | the command it belongs to: `"dotnet": ("dotnet",)` |
+| `_DONE_BY` in `aftermath/tracker.py` | the commands that can add or remove one: `"dotnet": _by("dotnet", "tool")` |
 | `_plan_uninstall` in `aftermath/undo.py` | how to remove one: `_tool(result, ["dotnet", "tool", "uninstall", "--global", name])` |
 | `_NOUNS` in `aftermath/report.py` | what to call it: `"dotnet": ".NET tool"` |
 

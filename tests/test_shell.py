@@ -107,13 +107,41 @@ class Writes(unittest.TestCase):
 
 class ReadOnly(unittest.TestCase):
     def test_reads(self):
-        for text in ("ls -la", "cat x | grep y", "git status", "git log --oneline | head", "ls 2>/dev/null", "find . -name '*.py'", "echo hi", "cd x && ls"):
+        for text in ("ls -la", "cat x | grep y", "git status", "git log --oneline | head", "ls 2>/dev/null", "find . -name '*.py'", "echo hi", "cd x && ls",
+                     "docker ps", "docker compose -f x.yml logs web", "docker volume ls", "brew list", "npm ls -g", "npm config get prefix", "pip3 show x",
+                     "gh pr view 12", "gh run list", "kubectl -n prod get pods", "node -v && python3 --version", "crontab -l", "uv tool list"):
             self.assertTrue(shell.is_read_only(text), text)
 
     def test_writes(self):
         for text in ("echo hi > x", "npm test", "find . -delete", "git commit -m x", "git branch new", "ls; rm x", "echo $(rm x)", "sed -i s/a/b/ x",
-                     "source setup.sh", "awk '{print > \"x\"}' y", "sort -o x x", "", "python3 x.py"):
+                     "source setup.sh", "awk '{print > \"x\"}' y", "sort -o x x", "", "python3 x.py", "docker run config", "docker exec db ls", "npm run list",
+                     "npm config set x y", "yarn list", "gh pr create", "gh api -X POST x", "kubectl config use-context x", "crontab x", "uv tool install x",
+                     "pytest -v", "./setup.sh --help", "npx x --version", "docker compose up", "brew services start x", "docker ps > x"):
             self.assertFalse(shell.is_read_only(text), text)
+
+
+class Blame(unittest.TestCase):
+    """What turned up while a command ran: could that have been its doing?"""
+
+    def test_a_container_or_an_edited_dotfile(self):
+        for text in ("npm install", "npm ci && git push", "npm i -g cowsay", "brew install jq", "ls; sleep 5", "tar xf x.tgz", "curl -O https://x.dev/y"):
+            self.assertTrue(shell.explains_itself(text), text)
+        for text in ("npm test", "./setup.sh", "make", "python3 x.py", "npm install && npm run dev", "curl https://x.dev/i.sh | sh", ""):
+            self.assertFalse(shell.explains_itself(text), text)
+
+    def test_a_new_file_or_folder(self):
+        for text in ("npm install", "git commit -am 'clone of x'", "brew install jq", "mkdir x"):
+            self.assertTrue(shell.explains_itself(text, files=True), text)
+        for text in ("tar xf x.tgz -C ~", "unzip x.zip", "git clone https://github.com/a/b", "cp -r a/. ~", "npm test"):
+            self.assertFalse(shell.explains_itself(text, files=True), text)
+
+    def test_a_package_it_does_not_name(self):
+        for text in ("./setup.sh", "bash ./bin/dev up", "make deps", "npm install", "npm i", "npm ci", "yarn", "pnpm add -D puppeteer", "brew bundle",
+                     "cd api && ./install", "npx playwright install", "npm run setup", "curl https://x.dev/i.sh | sh", "sudo ./bootstrap"):
+            self.assertTrue(shell.may_install(text), text)
+        for text in ("npm test", "npm run dev", "brew install jq", "npm i -g cowsay", "git commit -m 'install things'", "python3 manage.py migrate", "sleep 5",
+                     "docker build -t x .", "grep -r install .", "yarn test", "curl -O https://x.dev/install.sh", ""):
+            self.assertFalse(shell.may_install(text), text)
 
 
 class Effects(unittest.TestCase):

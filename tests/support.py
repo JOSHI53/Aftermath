@@ -15,6 +15,9 @@ import tempfile
 import threading
 import unittest
 
+if "aftermath" in sys.modules:
+    raise ImportError("import tests.support before aftermath, or the tests would run on your real home folder")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="aftermath-test-"))
 atexit.register(shutil.rmtree, BASE, ignore_errors=True)

@@ -1,10 +1,12 @@
 """Finding and stopping what a session left running, with real processes."""
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from .support import ROOT, RUN, Case, Session
@@ -177,11 +179,34 @@ class MadeUp(Case):
         self.assertEqual([p.warning for p in plans], ["closes every window in that tmux server, including any you opened", "also stops the process it started"])
 
 
+@unittest.skipUnless(procs.LINUX and shutil.which("ps") and shutil.which("lsof"), "needs ps and lsof")
+class LeftoversTheMacWay(Leftovers):
+    """The same again through `ps` and `lsof`, so that a Mac's code is tried on every machine."""
+
+    def setUp(self):
+        super().setUp()
+        real, starts = procs._run, {}
+
+        def run(argv, **more):
+            lines = real([a.replace("-axwwE", "axwwe") for a in argv], **more).splitlines()  # what Linux calls it
+            for index, line in enumerate(lines):
+                match = procs._PS_LINE.match(line)
+                if match:  # on Linux this time can be a second off from one look to the next
+                    lines[index] = line.replace(match.group(4), starts.setdefault(match.group(1), match.group(4)), 1)
+            return "\n".join(lines)
+
+        for name, value in (("LINUX", False), ("MAC", True), ("_run", run)):
+            patch = mock.patch.object(procs, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
 class ReadingMacOutput(Case):
     """macOS has no /proc, so there the table comes from `ps`."""
 
     def test_the_format(self):
-        text = "  501     1 Mon Dec 22 09:14:03 2026     /usr/local/bin/node /Users/me/app/node_modules/.bin/vite --port 5173\n garbage\n"
+        text = ("  501     1 S+   Mon Dec 22 09:14:03 2026     /usr/local/bin/node /Users/me/app/node_modules/.bin/vite --port 5173\n garbage\n"
+                "  502   501 Z    Mon Dec 22 09:14:04 2026     (node)\n")
         self.assertEqual(list(procs._parse_ps(text)), [
             (501, 1, "Mon Dec 22 09:14:03 2026", "/usr/local/bin/node /Users/me/app/node_modules/.bin/vite --port 5173")])
 
@@ -194,3 +219,5 @@ class ReadingMacOutput(Case):
 
     def test_short_names(self):
         self.assertEqual(procs.short_command(["/usr/bin/node", "/home/me/app/node_modules/.bin/vite", "--port", "1"]), "node vite --port 1")
+        framework = "/opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python"
+        self.assertEqual(procs.short_command([framework, "-m", "http.server"]), "python -m http.server")

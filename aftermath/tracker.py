@@ -18,6 +18,9 @@ _GRACE = 90
 _DEFAULT_TIMEOUT = 600
 _BACKGROUND_LIFE = 86400
 
+#: What anything can put on a machine, you included, and what may hold your own work.
+LOOSE = docker.KINDS + ("file", "home", "program", "app", "cron")
+
 
 class Tracker:
     def __init__(self, store):
@@ -347,34 +350,97 @@ def _action(before, after):
     return "added" if before is None else "removed" if after is None else "changed"
 
 
-_FAMILY = {
-    "brew": ("brew",), "cask": ("brew",), "tap": ("brew",), "npm": ("npm",), "pnpm": ("pnpm",), "yarn": ("yarn",), "bun": ("bun",),
-    "volta": ("volta", "npm"), "pip": ("pip", "pip3", "uv"), "pipx": ("pipx",), "uv": ("uv", "uvx"), "cargo": ("cargo",), "go": ("go",),
-    "gem": ("gem",), "deno": ("deno",), "composer": ("composer",), "dotnet": ("dotnet",), "apt": ("apt", "apt-get", "dpkg", "aptitude"),
-    "pacman": ("pacman", "yay", "paru"), "rpm": ("dnf", "yum", "rpm"), "snap": ("snap",), "flatpak": ("flatpak",), "node": ("nvm",),
-    "pyenv": ("pyenv",), "uv-python": ("uv",), "rustup": ("rustup",), "extension": ("code", "cursor", "windsurf", "code-insiders"),
-    "ollama": ("ollama",), "browser": ("playwright", "puppeteer", "cypress"), "hf": ("hf", "huggingface-cli"),
-    "claude-plugin": ("claude",), "mcp": ("claude",), "cron": ("crontab",),
-}
-_FAMILY.update(dict.fromkeys(docker.KINDS, ("docker", "docker-compose", "podman", "podman-compose", "nerdctl", "supabase", "devcontainer", "localstack",
-                                            "minikube", "k3d", "ddev", "lando", "tilt", "skaffold")))
+def _by(tools, verbs):
+    return r"(?:%s) (?:-\S+ )*(?:%s)(?![\w-])" % (tools, verbs)
 
-#: Which tools write which settings files.
-_SETTINGS_OF = (
-    ("/.npmrc", ("npm", "pnpm", "yarn", "bun")), ("/.yarnrc", ("yarn",)), ("/.gitconfig", ("git", "gh")), ("/git/config", ("git", "gh")),
-    ("/.docker/", ("docker",)), ("/.aws/", ("aws",)), ("/.kube/", ("kubectl", "kubectx", "gcloud", "aws", "az", "minikube", "kind", "k3d", "helm")),
-    ("/.cargo/", ("cargo", "rustup")), ("/pip.conf", ("pip", "pip3")), ("/.ssh/", ("ssh", "ssh-copy-id", "ssh-keyscan")),
-    ("/.claude/", ("claude",)), ("/systemd/", ("systemctl",)), ("/LaunchAgents/", ("launchctl", "brew")), ("/.gemrc", ("gem",)),
-)
+
+_CHANGES = "(?:re|un)?install|add|remove|rm|upgrade|update"
+_GLOBAL = r"(?:%s) (?:.* )?(?:-g|--global|--location=global|global|(?:un)?link)(?!\S)"
+_BREW = _by("brew", _CHANGES + "|bundle|autoremove|cleanup|services|(?:un)?link|(?:un)?tap|migrate")
+
+#: What can add or remove each kind of thing without naming it: `brew bundle` can, `brew list` can't.
+_DONE_BY = {
+    "brew": _BREW, "cask": _BREW, "tap": _BREW,
+    "npm": _GLOBAL % "npm|cnpm", "pnpm": _GLOBAL % "pnpm", "yarn": _GLOBAL % "yarn", "bun": _GLOBAL % "bun",
+    "volta": _by("volta", "(?:un)?install|pin|fetch") + "|" + _GLOBAL % "npm",
+    "pip": _by(r"pip[\d.]*|python[\d.]* -m pip|uv pip", "(?:un)?install|sync"),
+    "pipx": _by("pipx", "(?:re|un)?install(?:-all)?|upgrade(?:-all)?|(?:un)?inject"),
+    "uv": _by("uv", "tool"),
+    "uv-python": r"uvx? ",  # uv fetches a Python whenever it needs one
+    "cargo": r"cargo (?:[+-]\S+ )*(?:b?install|uninstall|install-update)(?!\S)",
+    "rustup": r"(?:rustup|cargo|rustc) ",  # so do these, when a project asks for a certain Rust
+    "go": _by("go", "install|get"),
+    "gem": _by("gem3?", "(?:un)?install|update|cleanup") + r"|bundler?(?: (?:install|update|add)(?!\S)|$)",
+    "deno": _by("deno", "(?:un)?install"),
+    "composer": _by("composer", "global"),
+    "dotnet": _by("dotnet", "tool"),
+    "apt": _by("apt|apt-get|aptitude", _CHANGES + "|purge|autoremove|(?:dist|full)-upgrade|build-dep") + r"|dpkg (?:.* )?(?:-i|-r|-P|--install|--remove|--purge)(?!\S)",
+    "pacman": r"(?:pacman|yay|paru)(?: .*-[SRU]|$)",
+    "rpm": _by("dnf|yum|microdnf", _CHANGES + "|erase|autoremove|group|groupinstall|localinstall|builddep|distro-sync|swap|downgrade") + r"|rpm (?:.* )?-[iUFe]",
+    "snap": _by("snap", _CHANGES + "|refresh|revert"),
+    "flatpak": _by("flatpak", _CHANGES),
+    "node": _by("nvm", "(?:un)?install"),
+    "pyenv": _by("pyenv", "(?:un)?install"),
+    "extension": r"(?:code|cursor|windsurf|code-insiders|codium) (?:.* )?--(?:un)?install-extension",
+    "ollama": _by("ollama", "pull|run|create|rm|cp"),
+    "browser": r"(?=.*(?:playwright|puppeteer|patchright|cypress))(?=.* (?:install|i|ci|add)(?!\S))",
+    "hf": _by("hf|huggingface-cli", "download|cache|delete-cache"),
+    "claude-plugin": _by("claude", "plugins?"),
+    "mcp": _by("claude", "mcp"),
+    "cron": "crontab(?: |$)",
+}
+_DONE_BY.update(dict.fromkeys(docker.KINDS, r"(?:docker|podman|nerdctl)(?:-compose)? |(?:supabase|devcontainer|localstack|minikube|kind|k3d|ddev|lando|tilt|skaffold|act) "))
+
+_GIT = _by("git", r"config|lfs|maintenance|credential\S*") + "|" + _by("gh", "auth|config")
+_SHELL_SETUP = (r"(?:conda|mamba|micromamba|pnpm|pipx|uv|volta|deno|bun|gcloud|pyenv|opam) (?:.* )?(?:init|setup|ensurepath|update-shell|install|completions?)(?!\S)"
+                r"|rustup")
+#: The same for settings files, by a part of their path.
+_SETTINGS_BY = (
+    ("/.npmrc", _by("npm|pnpm|yarn|bun", "config|c|set|login|logout|adduser|token")), ("/.yarnrc", _by("yarn", "config|set|policies|plugin")),
+    ("/.gitconfig", _GIT), ("/git/", _GIT), ("/.gitignore", _GIT),
+    ("/.docker/", _by("docker", "login|logout|context|buildx|desktop|plugin|mcp")), ("/.aws/", _by("aws", "configure|sso|login")),
+    ("/.kube/", r"kubectl (?:.* )?config |kube(?:ctx|ns)(?!\S)|(?:k3d|kind|minikube|doctl|eksctl) |gcloud container |aws eks |az aks "),
+    ("/.cargo/", "rustup|" + _by("cargo", "login|logout")), ("/pip.conf", _by(r"pip[\d.]*", "config")),
+    ("/.ssh/", "ssh-(?:keygen|copy-id)|gh auth |gcloud compute |vagrant |colima |limactl "), ("/.claude/", "claude "),
+    ("/systemd/", "systemctl "), ("/LaunchAgents/", "launchctl |brew services "), ("/LaunchDaemons/", "launchctl |brew services "),
+    ("/.gemrc", "gem sources "), ("/.tool-versions", "(?:asdf|mise) "), ("/mise/", "mise "), ("/uv/", "uv "), ("/.python-version", "pyenv |uv python "),
+    ("/.condarc", _by("conda|mamba", "config")), ("/fish/", "fish"),
+) + tuple((name, _SHELL_SETUP) for name in ("/.zshrc", "/.zshenv", "/.zprofile", "/.bashrc", "/.bash_profile", "/.profile"))
 
 
 def _is_someone_elses(finding, candidates):
     """For what only the timing ties to a command: could you have done this in another window?"""
-    if finding.kind not in docker.KINDS and finding.kind != "file":
+    if finding.kind not in LOOSE:
         return False
     if finding.kind in docker.KINDS and finding.action == "removed" and not (finding.kind == "volume" and not re.match(r"^[0-9a-f]{64}$", finding.name)):
         return True  # `docker run --rm` ends like this all the time. Only a named volume is worth a mention.
-    return all(shell.explains_itself(call["command"] or "") for call in candidates)
+    return all(shell.explains_itself(call["command"] or "", finding.kind in ("home", "program", "app")) for call in candidates)
+
+
+def uses_its_tool(kind, command, name="", action="added"):
+    """Could this command have done it without naming it?"""
+    pattern = _DONE_BY.get(kind) if kind != "file" else next((p for part, p in _SETTINGS_BY if part in name), None)
+    if pattern is None:
+        return False
+    return any(re.match(pattern, " ".join([s.name] + s.argv[1:])) and not shell.only_reads(s) and not (action == "added" and shell.only_takes_away(s))
+               and not (kind in docker.KINDS and shell.leaves_docker_alone(s)) for s in shell.parse(command))
+
+
+def names_it(name, command):
+    """Does the command name this file or program, other than to read it?"""
+    folder, base = os.path.split(name)
+    if base and folder and not base.startswith("."):
+        base = os.path.basename(folder) + "/" + base  # many files are called `config`
+    pattern = r"(?<![\w.-])%s(?![\w-])" % re.escape(base)
+    seen = len(re.findall(pattern, command)) if base else 0
+    return seen > 0 and seen > sum(len(re.findall(pattern, " ".join(s.argv))) for s in shell.parse(command) if shell.only_reads(s) or s.name in ("source", "."))
+
+
+def may_have_brought(kind, command):
+    """Could this command have brought something that neither its words nor its tool explain?"""
+    if shell.may_install(command):
+        return not (kind in LOOSE and shell.explains_itself(command, kind not in docker.KINDS))
+    return kind in ("browser", "hf") and not shell.explains_itself(command)  # any program may fetch these
 
 
 def _score(finding, command, mentions):
@@ -393,14 +459,8 @@ def _score(finding, command, mentions):
     elif finding.kind == "tap" and any(name in w or w in name for w in wanted):
         return 3
     if finding.kind in ("file", "program", "home", "app"):
-        base = os.path.basename(name)
-        if base and base in command:
+        if names_it(name, command):
             return 3
         if finding.kind != "app" and shell.installer_url(command):
             return 2
-    tools = _FAMILY.get(finding.kind, ())
-    if finding.kind == "file":
-        tools = next((t for part, t in _SETTINGS_OF if part in name), ())
-    if any(re.search(r"(?:^|[\s;&|(/\"'`])%s(?=$|[\s;&|)\"'`@])" % re.escape(t), command) for t in tools):
-        return 2
-    return 0
+    return 2 if uses_its_tool(finding.kind, command, name, finding.action) else 0
