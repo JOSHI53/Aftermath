@@ -15,6 +15,7 @@ import os
 import platform
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,15 @@ def clean_up(items, *how):
     return tool(*how + tuple(str(i["id"]) for i in items) + ("--all", "--yes")) if items else (0, "", "")
 
 
+def wait_for_port():
+    """On a Mac, Python's web server can take seconds to look up its own name before it opens the port."""
+    for _ in range(100):
+        with socket.socket() as probe:
+            if not probe.connect_ex(("127.0.0.1", PORT)):
+                return
+        time.sleep(0.2)
+
+
 def available(needs):
     for need in needs.split():
         if need == "mac" and not MAC or need == "linux" and MAC:
@@ -124,7 +134,8 @@ def check(name, command, expected, inventories):
     if code:
         return ["the command itself failed (%d):\n%s" % (code, (out + err)[-1500:])]
     if name.startswith("server"):
-        time.sleep(2.5)  # a process has to live a moment before it counts as left running
+        time.sleep(1.5)  # a process has to live a moment before it counts as left running
+        wait_for_port()
     took = time.time() - started
     titles, items = listed()
     for want in expected:

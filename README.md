@@ -162,6 +162,8 @@ Everything is deleted after 30 days, or right away with `aftermath purge`.
   listed but can't be undone.
 - Undo removes the thing, not what it did. Rows written to a database stay written.
 - It sees this machine only, not what happens over SSH.
+- macOS hides who started some of Apple's own programs. A server run by one of those can be
+  missed. One run by node, Homebrew's Python or Postgres isn't.
 - It is there for accidents. It isn't a sandbox and won't stop a harmful command.
 
 <details>

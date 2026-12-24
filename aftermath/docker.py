@@ -31,8 +31,6 @@ def socket_path():
 
 
 def _context_socket():
-    import hashlib
-
     name = os.environ.get("DOCKER_CONTEXT")
     base = os.environ.get("DOCKER_CONFIG") or HOME + "/.docker"
     try:
@@ -41,9 +39,14 @@ def _context_socket():
                 name = json.load(handle).get("currentContext")
         if not name or name == "default":
             return None
-        with open("%s/contexts/meta/%s/meta.json" % (base, hashlib.sha256(name.encode()).hexdigest())) as handle:
-            host = json.load(handle)["Endpoints"]["docker"]["Host"]
-        return host[7:] if host.startswith("unix://") else None
+        # The folders are named after a hash of the name. Reading them is quicker than loading hashlib.
+        for folder in os.listdir(base + "/contexts/meta"):
+            with open("%s/contexts/meta/%s/meta.json" % (base, folder)) as handle:
+                context = json.load(handle)
+            if context.get("Name") == name:
+                host = context["Endpoints"]["docker"]["Host"]
+                return host[7:] if host.startswith("unix://") else None
+        return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -53,7 +56,10 @@ def request(path, timeout=1.5, sock=None):
     sock = sock or socket_path()
     if not sock:
         return None
-    import socket
+    try:
+        import _socket as socket  # what `socket` is built on, for a fraction of its loading time
+    except ImportError:
+        import socket
 
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.settimeout(timeout)

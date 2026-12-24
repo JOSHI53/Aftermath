@@ -1,10 +1,12 @@
 """Docker, against a stand-in engine on a real socket."""
 
+import json
 import os
 import time
+from unittest import mock
 
 from . import fake_docker
-from .support import Case, Session
+from .support import HOME, Case, Session, write
 
 from aftermath import docker, report
 
@@ -112,6 +114,23 @@ class SomeoneElses(Case):
 
     def test_naming_it_or_docker_is_reason_enough(self):
         self.assertEqual(self.meanwhile(self.session, "supabase start", "docker run -d --name db postgres:17"), ["added container db"])
+
+
+class FindingTheSocket(Case):
+    def test_the_chosen_context(self):
+        """Docker Desktop, Colima and OrbStack each add a context with a socket of its own."""
+        for name in ("colima", "other"):
+            write("~/.%s.sock" % name)
+            write("~/.docker/contexts/meta/hash-of-%s/meta.json" % name,
+                  json.dumps({"Name": name, "Endpoints": {"docker": {"Host": "unix://%s/.%s.sock" % (HOME, name)}}}))
+        write("~/.docker/config.json", '{"currentContext": "colima"}')
+        with mock.patch.dict(os.environ):
+            del os.environ["DOCKER_HOST"]
+            self.assertEqual(docker.socket_path(), HOME + "/.colima.sock")
+            os.environ["DOCKER_CONTEXT"] = "other"
+            self.assertEqual(docker.socket_path(), HOME + "/.other.sock")
+            os.environ["DOCKER_CONTEXT"] = "missing"
+            self.assertNotIn(HOME, docker.socket_path() or "")
 
 
 class Answers(Case):
