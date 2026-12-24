@@ -1,0 +1,25 @@
+# Lets `uvx --from git+https://github.com/JOSHI53/Aftermath aftermath scan` work without
+# installing the plugin. Claude Code itself doesn't need this file.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aftermath-cli"
+description = "See what Claude Code changed on your machine outside your repo, and undo it."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/JOSHI53/Aftermath"
+
+[project.scripts]
+aftermath = "aftermath.cli:main"
+
+[tool.setuptools]
+packages = ["aftermath"]
+
+[tool.setuptools.dynamic]
+version = { attr = "aftermath.__version__" }

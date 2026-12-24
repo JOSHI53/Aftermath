@@ -71,7 +71,11 @@ export const register: Register = on => {
     return started
   })
 
-  on('command.run', { command: 'aftermath' }, async $ => {
+  on('command.run', { command: 'aftermath' }, async ($, e) => {
+    const [first, ...rest] = words(e.args)
+    if (first === 'undo') return (await question($, rest)) ?? { text: `Type /aftermath:undo ${rest.join(' ')}`.trim() }
+    if (first === 'keep' || first === 'show' || first === 'report') return { text: await print($, [first, ...rest, ...(await scope($))]) }
+    if (first) return { text: await print($, [first, ...rest]) }
     asking = undefined
     return (await open($)) ? {} : { text: await print($, ['report', ...(await scope($))]) }
   })
@@ -87,18 +91,8 @@ export const register: Register = on => {
   on('command.run', { command: 'aftermath:scan' }, async ($, e) => ({ text: await print($, ['scan', ...words(e.args)]) }))
   on('command.run', { command: 'aftermath:receipt' }, async ($, e) => ({ text: await print($, ['receipt', ...words(e.args)]) }))
 
-  on('command.run', { command: 'aftermath:undo' }, async ($, e, next) => {
-    const wanted = words(e.args)
-    if (wanted.length) {
-      const { plans, error } = await plan($, wanted)
-      if (error) return { text: error }
-      if (!plans.some(p => p.possible)) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
-      asking = plans
-    }
-    if (await open($)) return {}
-    asking = undefined
-    return next(e) // no pane here: the skill takes over, and the hook asks before anything runs
-  })
+  // Without a pane the skill takes over, and the hook asks before anything runs.
+  on('command.run', { command: 'aftermath:undo' }, async ($, e, next) => (await question($, words(e.args))) ?? next(e))
 
   on('tool.call', async ($, e, next) => {
     const result = await next(e)
@@ -266,6 +260,19 @@ async function run($: EngineInterface, argv: string[], env: Record<string, strin
 async function print($: EngineInterface, argv: string[]): Promise<string> {
   const { stdout, stderr } = await run($, argv, { COLUMNS: '100' })
   return stdout.trimEnd() || stderr.trimEnd()
+}
+
+/** Opens the pane on the question for these changes, or on the list. Undefined where no pane can be drawn. */
+async function question($: EngineInterface, wanted: string[]): Promise<{ text?: string } | undefined> {
+  asking = undefined
+  if (wanted.length) {
+    const { plans, error } = await plan($, wanted)
+    if (error) return { text: error }
+    if (!plans.some(p => p.possible)) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
+    asking = plans
+  }
+  if (await open($)) return {}
+  asking = undefined
 }
 
 /** Show the pane. False where nothing can draw one. */

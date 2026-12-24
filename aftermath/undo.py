@@ -727,7 +727,7 @@ def describe(change):
 
 
 def choose(store, words, session=None, aside=None):
-    """The open changes that ids, names or `all` refer to.
+    """The open changes that ids, names, ports, `last` or `all` refer to.
 
     What `all` leaves for you to decide is added to the list `aside`.
     """
@@ -760,15 +760,27 @@ def choose(store, words, session=None, aside=None):
                                      % ", ".join("#%d %s" % (c.id, describe(c)) for c in unsure))
                 if aside is not None:
                     aside += unsure
+            elif part == "last":
+                found = _last([c for c in open_changes if (scope is None or c.session == scope) and c.kind not in PERMANENT])
             else:
                 found = _match(open_changes, part, scope)
             chosen += [c for c in found if c not in chosen]
     if not chosen:
-        raise UndoFailed("say which changes to undo, by number or name, or use `all`")
+        raise UndoFailed("say which changes to undo, by number or name, or use `last` or `all`")
     if aside:
         aside[:] = [c for c in aside if c not in chosen]
     mains = {(c.session, c.call, c.kind, c.root) for c in chosen if not c.dependency}
     return order([c for c in chosen if not (c.dependency and (c.session, c.call, c.kind, c.root) in mains)])
+
+
+def _last(changes):
+    """What the latest command changed. With `aftermath run`, that includes what it left running."""
+    if not changes:
+        raise UndoFailed("there is nothing to undo here")
+    newest = max(changes, key=lambda c: c.id)
+    if newest.session.startswith("run-"):
+        return [c for c in changes if c.session == newest.session]
+    return [c for c in changes if c is newest or newest.call and (c.session, c.call) == (newest.session, newest.call)]
 
 
 def _match(changes, word, scope):
@@ -778,14 +790,27 @@ def _match(changes, word, scope):
         found = [c for c in changes if c.id in wanted]
         if found or last:
             return found
-        raise UndoFailed("there is no open change #%s" % word)
     path = os.path.normpath(os.path.expanduser(word))
-    named = [c for c in changes if word in (c.name, (c.after or c.before or {}).get("name")) or c.name == path
-             or c.kind in ("home", "program", "app") and os.path.join(c.root, c.name) == path]
+    port = int(word.lstrip(":")) if re.match(r"^:?\d{2,5}$", word) else None
+    named = ([c for c in changes if word in (c.name, (c.after or c.before or {}).get("name")) or c.name == path
+              or c.kind in ("home", "program", "app") and os.path.join(c.root, c.name) == path]
+             or [c for c in changes if port and port in ((c.after or {}).get("ports") or ())]
+             or [c for c in changes if port is None and _words(word) and _words(word) <= _called(c) and not c.dependency and c.kind not in PERMANENT])
     near = [c for c in named if c.session == scope]
     if not named:
-        raise UndoFailed("nothing called %s is on the list" % word)
+        raise UndoFailed("there is no open change #%s" % word if word.isdigit() else "nothing called %s is on the list" % word)
     return near or named
+
+
+def _words(text):
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _called(change):
+    """Words someone might use for this. `postgres` finds the image postgres:17 and the container that runs it."""
+    about = change.after or change.before or {}
+    name = os.path.basename(change.name) if change.kind == "file" else change.name
+    return _words(" ".join(str(t) for t in (name, about.get("name"), about.get("image"), about.get("command")) if t))
 
 
 def carry_out(store, plans, say):

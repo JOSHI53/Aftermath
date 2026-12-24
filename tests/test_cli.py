@@ -149,6 +149,12 @@ class Others(Case):
         self.cli("undo", "cowsay", "--yes")
         self.assertEqual(os.listdir(NPM + "/lib/node_modules"), [])
 
+    def test_undoing_only_what_was_run(self):
+        Session().run("npm i -g chalk")
+        self.assertIn("aftermath undo last", self.cli("run", "npm i -g cowsay; echo x > ~/new.txt")[2])
+        self.assertIn("Undone: 2.", self.cli("undo", "last", "--yes")[1])
+        self.assertEqual(os.listdir(NPM + "/lib/node_modules"), ["chalk"])
+
     def test_running_a_command_word_by_word(self):
         self.cli("run", "--", "npm", "i", "-g", "a b")
         self.assertIn("npm i -g a b", tools_run())
@@ -159,6 +165,7 @@ class Others(Case):
         self.assertEqual(code, 0)
         self.assertRegex(out, r"hooks +last ran \d+s ago")
         self.assertRegex(out, r"watching +Homebrew, .*npm -g")
+        self.assertRegex(out, r"speed +adds \d+ ms to a command that only reads, \d+ ms before and \d+ ms after")
         self.assertRegex(out, r"errors +none")
 
     def test_deleting_everything(self):

@@ -1,0 +1,27 @@
+name: It missed something
+description: Claude changed something outside the repo and Aftermath didn't list it, or listed it wrongly.
+labels: [missed]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did Claude change?
+      placeholder: It installed typescript with `volta install typescript`
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The command, if you know it
+      render: shell
+  - type: textarea
+    id: shown
+    attributes:
+      label: What did Aftermath show?
+      description: Nothing, or the line it got wrong.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `/aftermath doctor`
+      description: Type `/aftermath doctor` in Claude Code. It lists package managers and versions, not your packages or projects.
+      render: text

@@ -181,6 +181,20 @@ test('undo by name goes straight to the question', async ($, on) => {
   await ui.unmount()
 })
 
+test('a word after /aftermath', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER])
+  await $.session.start(start)
+  expect(await $.command.run(typed('aftermath', 'doctor'))).toEqual({ text: 'plain text report' })
+  expect(ran.at(-1)?.words).toEqual(['doctor'])
+  await $.command.run(typed('aftermath', 'keep 2'))
+  expect(ran.at(-1)?.words).toEqual(['keep', '2', '--session', 'session-1'])
+  await $.command.run(typed('aftermath', 'undo cowsay'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Undo npm -g cowsay?' })).toBeDefined()
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
+  await ui.unmount()
+})
+
 test('every step is listed, however many there are', async ($, on) => {
   const many = Array.from({ length: 40 }, (_, n) => change(n + 1, 'npm', `tool-${n + 1}`))
   machine(on, many)

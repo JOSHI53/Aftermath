@@ -3,9 +3,11 @@
 import os
 from unittest import mock
 
+from . import fake_docker
 from .support import BIN, BREW, HOME, NPM, Case, Session, read, tools_run, write
 
 from aftermath import undo
+from aftermath.store import Change
 
 
 def cellar():
@@ -158,6 +160,23 @@ class Choosing(Case):
         self.assertEqual(self.names("cowsay,chalk"), ["chalk", "cowsay"])
         self.assertEqual(self.names("~/notes.txt"), [HOME + "/notes.txt"])
         self.assertEqual(len(self.names("all")), 3)
+
+    def test_by_a_word_or_a_port(self):
+        fake_docker.start(self)
+        self.session.run("docker run -d --name shop-db postgres:17")
+        both = ["id-shop-db", "sha256:postgres:17"]
+        self.assertEqual((self.names("postgres"), self.names("Postgres:17"), self.names("shop")), (both, both, both[:1]))
+        self.assertEqual((self.names("5433"), self.names(":5433")), (both[:1], both[:1]))
+        self.assertEqual(self.names("notes"), [HOME + "/notes.txt"])
+        for word in ("post", "home", ":1", "-", "~"):
+            with self.assertRaises(undo.UndoFailed, msg=word):
+                self.names(word)
+
+    def test_what_the_latest_command_changed(self):
+        self.session.run("npm i -g one two")
+        self.session.run("true")
+        Session("other").run("npm i -g three")
+        self.assertEqual(self.names("last"), ["one", "two"])
 
     def test_unknown_words_are_refused(self):
         for words in (["nothing-like-it"], ["999"], [], ["--session", "x"]):
@@ -403,3 +422,20 @@ class FindingTools(Case):
         os.chmod(write("~/.cargo/bin/cargo", "#!/bin/sh\nrustup-check || exit 1\n: > ~/.cargo/.crates.toml\n"), 0o755)
         os.chmod(write("~/.local/bin/rustup-check", "#!/bin/sh\nexit 0\n"), 0o755)
         self.assertEqual(s.undo(), (["added cargo ripgrep"], []))
+
+
+class Complete(Case):
+    """What a new kind of package needs. CONTRIBUTING.md lists the places."""
+
+    def test_every_kind_has_its_entries(self):
+        from aftermath import collect, report, tracker
+
+        for kind in collect.ALL:
+            self.assertIn(kind.name, report._NOUNS, "its name in reports is missing from _NOUNS in report.py")
+            if kind.name in ("program", "app", "home"):
+                continue  # anything can put these there
+            self.assertIn(kind.name, tracker._FAMILY, "the command it belongs to is missing from _FAMILY in tracker.py")
+            change = Change({"id": 1, "session": "s", "kind": kind.name, "root": HOME + "/lib/node_modules", "name": "x", "action": "added", "certain": 1})
+            with mock.patch.object(undo, "status", return_value=undo.STILL):
+                plan = undo.plan(change)
+            self.assertNotIn("doesn't know how", plan.reason or "", "how to remove %s is missing from _plan_uninstall in undo.py" % kind.name)

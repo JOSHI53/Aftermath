@@ -14,7 +14,8 @@ USAGE = """\
 See what changed on your machine outside your repo, and undo it.
 
   aftermath                    what is still there (in Claude Code: this session)
-  aftermath undo [ID|NAME|all] reverse changes, after asking you
+  aftermath undo [ID|NAME|all] reverse changes, after asking you (or `last`:
+                               what the latest command changed)
   aftermath show ID            one change in full, with the edit it made
   aftermath keep ID|all        stop listing a change you want
   aftermath scan               what past Claude Code sessions left behind
@@ -273,7 +274,7 @@ def run_command(argv):
     items = report.gather(store, session)
     out = sys.stderr
     print("", file=out)
-    print(report.render(items, "what that command changed", report.use_color(out)), file=out)
+    print(report.render(items, "what that command changed", report.use_color(out), undo_hint="aftermath undo last"), file=out)
     return code
 
 
@@ -287,6 +288,26 @@ def receipt_command(argv):
     from . import receipt
 
     return receipt.main(argv)
+
+
+def _speed():
+    """What the hooks add to a command here, in milliseconds: one that only reads, then before and after any other."""
+    import tempfile
+
+    launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "aftermath")
+    if not os.path.exists(launcher):
+        return None
+    times = {}
+    with tempfile.TemporaryDirectory() as scratch:
+        for turn in range(6):
+            for name, event, command in (("read", "PreToolUse", "git status"), ("before", "PreToolUse", "npm test"), ("after", "PostToolUse", "npm test")):
+                data = {"hook_event_name": event, "session_id": "speed", "cwd": os.getcwd(), "tool_name": "Bash", "tool_use_id": "%s-%d" % (command, turn),
+                        "tool_input": {"command": command}}
+                began = time.perf_counter()
+                subprocess.run([launcher, "hook", event], input=json.dumps(data).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=dict(os.environ, AFTERMATH_HOME=scratch))
+                times.setdefault(name, []).append((time.perf_counter() - began) * 1000)
+    return [sorted(times[name][1:])[2] for name in ("read", "before", "after")]  # the first turn also sets up the ledger
 
 
 def doctor_command(argv):
@@ -304,6 +325,9 @@ def doctor_command(argv):
         if roots and kind.name not in ("home", "program", "app", "mcp", "claude-plugin"):
             watched.append(kind.label)
     print("  watching  %s" % (", ".join(watched) or "no package managers found"))
+    speed = _speed()
+    if speed:
+        print("  speed     adds %.0f ms to a command that only reads, %.0f ms before and %.0f ms after any other" % tuple(speed))
     try:
         with open(paths.ERROR_LOG) as handle:
             count = len(re.findall(r"^\d{4}-\d\d-\d\d ", handle.read(), re.M))
