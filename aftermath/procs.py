@@ -1,0 +1,317 @@
+"""Finds processes that commands run by Claude left running, and the ports they hold.
+
+Claude Code puts CLAUDE_CODE_SESSION_ID into the environment of every command it
+runs, and child processes inherit it. So a dev server still running days later
+can be traced to the exact session that started it, with no guessing by name.
+"""
+
+import os
+import re
+import signal
+import subprocess
+import time
+
+from .paths import LINUX, MAC
+
+_SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh", "tcsh"}
+
+
+class Process:
+    __slots__ = ("pid", "ppid", "start", "started", "argv", "session", "marked", "cwd", "ports")
+
+    def __init__(self, pid, ppid, start, started, argv, session="", marked=False):
+        self.pid, self.ppid, self.argv = pid, ppid, argv
+        self.start = start  # exact text or tick count, used with pid as identity
+        self.started = started  # seconds since the epoch
+        self.session, self.marked = session, marked
+        self.cwd, self.ports = "", []
+
+    @property
+    def program(self):
+        first = self.argv[0] if self.argv else ""
+        return os.path.basename(first.split(" ")[0]).lstrip("-")
+
+    @property
+    def command(self):
+        return " ".join(self.argv)
+
+
+# --------------------------------------------------------------------------
+# Reading the process table
+# --------------------------------------------------------------------------
+
+
+def _marks(environ):
+    """(session id, started by a tool) from an environment block."""
+    session, tool, inside = "", False, False
+    for entry in environ:
+        if entry.startswith("CLAUDE_CODE_SESSION_ID="):
+            session = entry[23:]
+        elif entry == "CLAUDE_CODE_CHILD_SESSION=1":
+            tool = True
+        elif entry == "CLAUDECODE=1":
+            inside = True
+    return session, tool or (inside and not session)
+
+
+def _linux():
+    table = {}
+    try:
+        boot = next(float(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime"))
+    except (OSError, StopIteration, ValueError):
+        boot = 0.0
+    ticks = os.sysconf("SC_CLK_TCK")
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        base = "/proc/" + entry
+        try:
+            with open(base + "/stat") as handle:
+                stat_line = handle.read()
+            # The program name may contain spaces and brackets, so split after it.
+            fields = stat_line[stat_line.rindex(")") + 2:].split()
+            with open(base + "/cmdline", "rb") as handle:
+                argv = [a.decode("utf-8", "replace") for a in handle.read().split(b"\0") if a]
+            if fields[0] == "Z" or not argv:
+                continue
+            process = Process(int(entry), int(fields[1]), fields[19], boot + int(fields[19]) / ticks, argv)
+        except (OSError, ValueError, IndexError):
+            continue
+        try:
+            with open(base + "/environ", "rb") as handle:
+                raw = handle.read()
+            if b"CLAUDECODE=" in raw or b"CLAUDE_CODE_SESSION_ID=" in raw:
+                process.session, process.marked = _marks(e.decode("utf-8", "replace") for e in raw.split(b"\0"))
+        except OSError:
+            pass
+        table[process.pid] = process
+    return table
+
+
+_PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
+
+
+def _parse_ps(text):
+    for line in text.splitlines():
+        match = _PS_LINE.match(line)
+        if match:
+            yield int(match.group(1)), int(match.group(2)), " ".join(match.group(3).split()), match.group(4)
+
+
+def _run(argv, timeout=4):
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, env=env)
+        return done.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _mac():
+    table = {}
+    columns = ["-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-o", "command="]
+    for pid, ppid, start, command in _parse_ps(_run(["ps", "-axww"] + columns)):
+        try:
+            started = time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y"))
+        except ValueError:
+            started = 0.0
+        table[pid] = Process(pid, ppid, start, started, command.split(" "))
+    for pid, _, start, line in _parse_ps(_run(["ps", "-axwwE"] + columns)):
+        if pid in table and table[pid].start == start and "CLAUDE" in line:
+            table[pid].session, table[pid].marked = _marks(line.split(" "))
+    return table
+
+
+def table():
+    if LINUX:
+        return _linux()
+    return _mac() if MAC else {}
+
+
+def _attach_ports(processes):
+    """Fill in listening TCP ports for the given processes."""
+    if not processes:
+        return
+    if LINUX:
+        inodes = {}
+        for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try:
+                with open(name) as handle:
+                    next(handle)
+                    for line in handle:
+                        fields = line.split()
+                        if fields[3] == "0A":
+                            inodes[fields[9]] = int(fields[1].rsplit(":", 1)[1], 16)
+            except (OSError, StopIteration, IndexError, ValueError):
+                continue
+        for process in processes if inodes else []:
+            folder = "/proc/%d/fd" % process.pid
+            try:
+                links = [os.readlink(os.path.join(folder, fd)) for fd in os.listdir(folder)]
+            except OSError:
+                continue
+            process.ports = sorted({inodes[l[8:-1]] for l in links if l.startswith("socket:[") and l[8:-1] in inodes})
+    elif MAC:
+        by_pid = {p.pid: p for p in processes}
+        output = _run(["lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", ",".join(str(p) for p in by_pid), "-Fpn"])
+        current = None
+        for line in output.splitlines():
+            if line[:1] == "p":
+                current = by_pid.get(int(line[1:]))
+            elif line[:1] == "n" and current is not None and line.rsplit(":", 1)[-1].isdigit():
+                current.ports = sorted(set(current.ports) | {int(line.rsplit(":", 1)[-1])})
+
+
+def _cwd(process):
+    if LINUX:
+        try:
+            return os.readlink("/proc/%d/cwd" % process.pid)
+        except OSError:
+            return ""
+    if MAC:
+        for line in _run(["lsof", "-a", "-d", "cwd", "-p", str(process.pid), "-Fn"]).splitlines():
+            if line.startswith("n"):
+                return line[1:]
+    return ""
+
+
+# --------------------------------------------------------------------------
+# Leftovers
+# --------------------------------------------------------------------------
+
+
+class Leftover:
+    """A process tree a session started that is still running."""
+
+    __slots__ = ("root", "members", "ports", "session", "orphan")
+
+    def __init__(self, root, members, orphan):
+        self.root, self.members, self.orphan = root, members, orphan
+        self.ports = sorted({port for m in members for port in m.ports})
+        self.session = root.session
+
+    @property
+    def key(self):
+        return "%d@%s" % (self.root.pid, self.root.start)
+
+    @property
+    def main(self):
+        """The process worth naming: the one holding a port, else the first real program."""
+        for member in self.members:
+            if member.ports:
+                return member
+        for member in self.members:
+            if member.program not in _SHELLS and member.program not in ("npm", "npx", "pnpm", "yarn", "nohup", "timeout"):
+                return member
+        return self.root
+
+    def describe(self):
+        from .shell import redact
+
+        return {
+            "pid": self.root.pid, "start": self.root.start, "started": self.root.started, "ports": self.ports,
+            "command": redact(short_command(self.main.argv)), "count": len(self.members), "cwd": _cwd(self.main),
+        }
+
+
+def short_command(argv, limit=90):
+    """`/usr/bin/node /home/me/app/node_modules/.bin/vite --port 1` -> `node vite --port 1`."""
+    words = []
+    for index, word in enumerate(argv):
+        if index == 0 or (word.startswith("/") and ("/node_modules/" in word or "/bin/" in word)):
+            word = os.path.basename(word)
+        words.append(word)
+    text = " ".join(words)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def leftovers(session=None, minimum_age=1.0, processes=None):
+    """Process trees started by Claude's commands that are still running.
+
+    Leaves out the process asking and everything above it, so the command that
+    prints the report never reports itself.
+    """
+    processes = table() if processes is None else processes
+    skip, pid = set(), os.getpid()
+    while pid in processes and pid not in skip:
+        skip.add(pid)
+        pid = processes[pid].ppid
+    children = {}
+    for process in processes.values():
+        children.setdefault(process.ppid, []).append(process)
+
+    found = []
+    now = time.time()
+    for process in processes.values():
+        if not process.marked or process.pid in skip or (session and process.session != session):
+            continue
+        parent = processes.get(process.ppid)
+        if parent is not None and parent.marked and parent.pid not in skip and parent.session == process.session:
+            continue  # part of a tree already counted from its top
+        if now - process.started < minimum_age:
+            continue
+        members, stack = [], [process]
+        while stack:
+            current = stack.pop(0)
+            if current.pid in skip:
+                continue
+            members.append(current)
+            stack = sorted(children.get(current.pid, []), key=lambda p: p.pid) + stack
+        found.append((process, members, _is_orphan(process, processes)))
+    _attach_ports([m for _, members, _ in found for m in members])
+    return [Leftover(root, members, orphan) for root, members, orphan in sorted(found, key=lambda f: f[0].started)]
+
+
+def _is_orphan(process, processes):
+    """True when no running Claude Code process is above this one any more."""
+    seen, current = set(), process
+    while current.ppid in processes and current.pid not in seen:
+        seen.add(current.pid)
+        current = processes[current.ppid]
+        if current.program in ("claude", "claude.exe") or "claude" in os.path.basename(current.argv[0]):
+            return False
+        if any("claude-code" in a or "/claude" in a for a in current.argv[:2]):
+            return False
+    return True
+
+
+def find(pid, start):
+    """The process with this pid and start time, or None if it ended or the pid was reused."""
+    process = table().get(int(pid))
+    return process if process is not None and process.start == start else None
+
+
+def stop(pid, start, patience=8.0):
+    """Stop a process tree. Returns (stopped, message)."""
+    processes = table()
+    root = processes.get(int(pid))
+    if root is None or root.start != start:
+        return True, "it had already stopped"
+    children = {}
+    for process in processes.values():
+        children.setdefault(process.ppid, []).append(process)
+    tree, stack = [], [root]
+    while stack:
+        current = stack.pop()
+        if current.pid in (os.getpid(), 1):
+            continue
+        tree.append(current)
+        stack += children.get(current.pid, [])
+    for process in tree:
+        _signal(process.pid, signal.SIGTERM)
+    deadline = time.monotonic() + patience
+    while time.monotonic() < deadline:
+        now = table()
+        alive = [p for p in tree if p.pid in now and now[p.pid].start == p.start]
+        if not alive:
+            return True, "stopped"
+        time.sleep(0.1)
+    # Never escalate to a forced kill: this could be a database still writing.
+    return False, "it ignored a normal stop. To force it: kill -9 %s" % " ".join(str(p.pid) for p in alive)
+
+
+def _signal(pid, number):
+    try:
+        os.kill(pid, number)
+    except OSError:
+        pass

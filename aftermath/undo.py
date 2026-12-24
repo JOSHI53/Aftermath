@@ -1,0 +1,527 @@
+"""Works out how to reverse a recorded change, and does it.
+
+The rule throughout: only remove what was not there before, and only if nothing
+else has come to rely on it since. When that can't be shown, say why and leave
+it alone. Commands are argument lists, never shell strings built from names.
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+from . import collect, docker, files, paths, procs
+
+STILL, GONE, UNKNOWN = "still there", "gone", "unknown"
+
+#: Changes that left the machine. Nothing here can take them back.
+PERMANENT = ("remote", "connector")
+
+
+class Step:
+    """One command or built-in action."""
+
+    def __init__(self, text, argv=None, env=None, action=None, sudo=False):
+        self.text, self.argv, self.env, self.action, self.sudo = text, argv, env or {}, action, sudo
+
+
+class Plan:
+    """How to undo one change, or why it can't be undone."""
+
+    def __init__(self, change):
+        self.change = change
+        self.steps = []
+        self.reason = None  # set when it can't be undone automatically
+        self.manual = None  # a command the user can run instead
+        self.warning = None
+        self.also = []  # dependency changes this plan covers
+
+    @property
+    def possible(self):
+        return bool(self.steps) and self.reason is None
+
+    def refuse(self, reason, manual=None):
+        self.reason, self.manual, self.steps = reason, manual, []
+        return self
+
+    def run(self, argv, env=None, sudo=False):
+        text = " ".join(shlex.quote(paths.tilde(a) if a.startswith(paths.HOME + "/") else a) for a in _short(argv))
+        self.steps.append(Step(text.replace("'~/", "~/'") if "'~/" in text else text, argv, env, None, sudo))
+        return self
+
+    def do(self, text, action):
+        self.steps.append(Step(text, action=action))
+        return self
+
+
+def _short(argv):
+    """Show `brew uninstall jq` rather than the full path to brew."""
+    return [os.path.basename(argv[0])] + list(argv[1:])
+
+
+# --------------------------------------------------------------------------
+# Is the change still in place?
+# --------------------------------------------------------------------------
+
+
+def status(change):
+    """STILL, GONE or UNKNOWN, from looking at the machine now."""
+    kind = change.kind
+    if kind in PERMANENT:
+        return STILL
+    if kind == "process":
+        return STILL if procs.find(change.after["pid"], change.after["start"]) else GONE
+    if kind in docker.KINDS:
+        found = docker.exists(kind, change.name)
+        if found is None:
+            return UNKNOWN
+        return STILL if found == (change.action == "added") else GONE
+    if kind == "file":
+        now = files.describe(change.name, keep=False)
+        if change.action == "added":
+            return STILL if now is not None else GONE
+        return GONE if files.same(now, change.before) else STILL
+    source = collect.BY_NAME.get(kind)
+    if source is None:
+        return UNKNOWN
+    if kind == "cron":
+        present = change.name in source.items(change.root)
+        return STILL if present == (change.action == "added") else GONE
+    if not os.path.exists(change.root):
+        return GONE if change.action != "removed" else UNKNOWN
+    items = source.items(change.root)
+    if change.action == "added":
+        return STILL if change.name in items else GONE
+    if change.action == "removed":
+        return GONE if change.name in items else STILL
+    return STILL if change.name in items and items[change.name] != (change.before or {}).get("version") else GONE
+
+
+# --------------------------------------------------------------------------
+# Planning
+# --------------------------------------------------------------------------
+
+
+def plan(change, siblings=()):
+    """Build a Plan. `siblings` are other open changes, used to find dependencies."""
+    result = Plan(change)
+    if change.kind == "remote":
+        return result.refuse("it was sent to another service")
+    if change.kind == "connector":
+        return result.refuse("it happened in another app; change it there")
+    now = status(change)
+    if now == GONE:
+        return result.refuse("it's already gone")
+    if now == UNKNOWN:
+        return result.refuse("Docker isn't running" if change.kind in docker.KINDS else "it can't be checked right now")
+    if change.kind == "process":
+        info = change.after
+        return result.do("stop process %d (%s)" % (info["pid"], info["command"]), lambda: _stop(info))
+    if change.kind == "file":
+        return _plan_file(result, change)
+    if change.kind in docker.KINDS:
+        return _plan_docker(result, change, siblings)
+    if change.kind in ("program", "home", "app", "go", "browser", "hf"):
+        return _plan_loose(result, change)
+    if change.kind == "cron":
+        return _plan_cron(result, change)
+    if change.action == "added":
+        return _plan_uninstall(result, change, siblings)
+    return _plan_reinstall(result, change)
+
+
+def _stop(info):
+    done, message = procs.stop(info["pid"], info["start"])
+    if not done:
+        raise UndoFailed(message)
+    return message
+
+
+class UndoFailed(Exception):
+    pass
+
+
+def _plan_file(result, change):
+    path, before, after = change.name, change.before, change.after
+    label = "change-%s" % change.id
+    try:
+        step, detail = files.plan_restore(path, before, after)
+    except files.Conflict as conflict:
+        return result.refuse(str(conflict))
+    if step == "gone":
+        return result.refuse("it's already gone")
+    tree = change.extra.get("tree")
+    if step == "tree" and not (tree and os.path.isdir(tree)):
+        return result.refuse("the folder was too large to keep a copy")
+    shown = paths.tilde(path)
+    if step == "trash" and _is_service(path):
+        _stop_service(result, path)
+    text = {
+        "trash": "move %s to Aftermath's trash" % shown, "write": "restore %s as it was" % shown,
+        "merge": "take Claude's edit out of %s and keep yours" % shown, "link": "restore the link %s" % shown,
+        "tree": "restore the folder %s" % shown,
+    }[step]
+    return result.do(text, lambda: files.restore(path, before, step, detail, label, tree))
+
+
+def _is_service(path):
+    return (path.endswith(".plist") and "/Launch" in path) or "/systemd/" in path
+
+
+def _stop_service(result, path):
+    """Unload a background service before its definition goes away."""
+    name = os.path.basename(path)
+    if path.endswith(".plist"):
+        domain = "gui/%d" % os.getuid() if paths.within(path, paths.HOME) else "system"
+        result.run(["launchctl", "bootout", domain, path], sudo=domain == "system")
+    elif paths.within(path, paths.HOME):
+        result.run(["systemctl", "--user", "disable", "--now", name])
+    else:
+        result.run(["systemctl", "disable", "--now", name], sudo=True)
+    result.steps[-1].optional = True
+
+
+def _plan_loose(result, change):
+    kind = collect.BY_NAME[change.kind]
+    if change.action != "added":
+        return result.refuse("no copy was kept" if change.action == "removed" else "the earlier version isn't known")
+    path = kind.location(change.root, change.name)
+    if not os.path.lexists(path):
+        return result.refuse("it's already gone")
+    if change.kind in ("browser", "hf"):
+        return result.do("delete %s (it can be downloaded again)" % paths.tilde(path), lambda: _delete_download(path, change.root))
+    if not os.access(os.path.dirname(path), os.W_OK):
+        return result.refuse("it needs an administrator", "sudo rm -r %s" % shlex.quote(path))
+    return result.do("move %s to Aftermath's trash" % paths.tilde(path),
+                     lambda: "moved to %s" % paths.tilde(files.to_trash(path, "change-%s" % change.id)))
+
+
+def _delete_download(path, root):
+    if not paths.within(os.path.realpath(path), os.path.realpath(root)) or os.path.realpath(path) == os.path.realpath(root):
+        raise UndoFailed("the path is not where it should be")
+    shutil.rmtree(path)
+    return "deleted"
+
+
+def _plan_cron(result, change):
+    def edit():
+        lines = collect.read_crontab().splitlines(keepends=True)
+        if change.action == "added":
+            for index, line in enumerate(lines):
+                if line.strip() == change.name:
+                    del lines[index]
+                    break
+        else:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
+            lines.append(change.name + "\n")
+        done = subprocess.run(["crontab", "-"], input="".join(lines).encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+        if done.returncode:
+            raise UndoFailed(done.stdout.decode("utf-8", "replace").strip() or "crontab refused the change")
+        return "updated your crontab"
+
+    from .shell import redact
+
+    verb = "remove from" if change.action == "added" else "put back in"
+    return result.do("%s your crontab: %s" % (verb, redact(change.name)[:80]), edit)
+
+
+def _plan_docker(result, change, siblings):
+    engine = shutil.which("docker") or shutil.which("podman")
+    if change.action == "removed":
+        name = (change.before or {}).get("name") or change.name[:12]
+        if change.kind == "image" and name != "untagged" and engine:
+            return result.run([engine, "pull", name.split(", ")[0]])
+        return result.refuse("a deleted %s can't be brought back" % change.kind)
+    if not engine:
+        return result.refuse("the docker command isn't installed")
+    info = change.after or {}
+    if change.kind == "container":
+        volumes = set(info.get("volumes") or ())
+        result.also = [s for s in siblings if s.kind == "volume" and s.name in volumes and (s.after or {}).get("anonymous")]
+        if info.get("state") == "running" or result.also:
+            result.warning = "deletes anything stored inside the container"
+        return result.run([engine, "rm", "--force", "--volumes", info.get("name") or change.name])
+    if change.kind == "image":
+        return result.run([engine, "rmi"] + (info.get("tags") or [change.name]))
+    if change.kind == "volume":
+        result.warning = "deletes the data in this volume for good"
+        return result.run([engine, "volume", "rm", change.name])
+    return result.run([engine, "network", "rm", info.get("name") or change.name])
+
+
+def _which(name, *folders):
+    for folder in folders:
+        path = os.path.join(folder, name)
+        if os.access(path, os.X_OK):
+            return path
+    return shutil.which(name)
+
+
+def _with_path(*folders):
+    return {"PATH": os.pathsep.join(list(folders) + [os.environ.get("PATH", "")])}
+
+
+def _dependencies(change, siblings):
+    """Dependencies recorded with this package that nothing else needs."""
+    kind = collect.BY_NAME[change.kind]
+    recorded = {s.name: s for s in siblings
+                if s.kind == change.kind and s.root == change.root and s.call == change.call and s.dependency and s.action == "added"}
+    present = kind.items(change.root)
+    recorded = {n: s for n, s in recorded.items() if n in present}
+    if not hasattr(kind, "needed"):
+        return [], set()
+    leaving = {change.name} | set(recorded)
+    while True:
+        needed = kind.needed(change.root, leaving) & leaving
+        if change.name in needed:
+            return [], needed
+        if not needed & set(recorded):
+            break
+        leaving -= needed
+    return [recorded[n] for n in sorted(leaving - {change.name})], set()
+
+
+_NEEDS_ADMIN = "it needs an administrator password"
+
+
+def _plan_uninstall(result, change, siblings):
+    kind, root, name = change.kind, change.root, change.name
+    if kind in ("brew", "pip"):
+        result.also, blocked = _dependencies(change, siblings)
+        if blocked:
+            return result.refuse("something else you have installed needs it now")
+    names = [name] + [s.name for s in result.also]
+    version = (change.after or {}).get("version") or ""
+
+    if kind in ("brew", "cask", "tap"):
+        prefix = root if kind != "tap" else root.split("/Homebrew/Library/Taps")[0].split("/Library/Taps")[0]
+        brew = _which("brew", prefix + "/bin")
+        if not brew:
+            return result.refuse("the brew command wasn't found")
+        # Without this, brew also removes unused packages that were there before.
+        env = {"HOMEBREW_NO_AUTOREMOVE": "1", "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ENV_HINTS": "1"}
+        argv = {"brew": ["uninstall", "--formula"] + names, "cask": ["uninstall", "--cask", name], "tap": ["untap", name]}[kind]
+        return result.run([brew] + argv, env)
+    if kind == "npm":
+        prefix = root[: -len("/lib/node_modules")]
+        npm = _which("npm", prefix + "/bin")
+        return result.run([npm, "uninstall", "--global", "--prefix", prefix, name], _with_path(prefix + "/bin")) if npm else _missing(result, "npm")
+    if kind == "pnpm":
+        home = os.path.dirname(os.path.dirname(os.path.dirname(root)))
+        return _tool(result, ["pnpm", "remove", "--global", name], dict(_with_path(home, home + "/bin"), PNPM_HOME=home))
+    if kind == "yarn":
+        return _tool(result, ["yarn", "global", "remove", name])
+    if kind == "bun":
+        base = root.split("/install/global/")[0]
+        return _tool(result, ["bun", "remove", "--global", name], dict(_with_path(base + "/bin"), BUN_INSTALL=base))
+    if kind == "volta":
+        return _tool(result, ["volta", "uninstall", name])
+    if kind == "pip":
+        return _plan_pip(result, root, ["uninstall", "--yes"] + names)
+    if kind == "pipx":
+        return _tool(result, ["pipx", "uninstall", name], {"PIPX_HOME": os.path.dirname(root)})
+    if kind == "uv":
+        return _tool(result, ["uv", "tool", "uninstall", name], {"UV_TOOL_DIR": root})
+    if kind == "cargo":
+        return _tool(result, ["cargo", "uninstall", "--root", root, name], _with_path(root + "/bin"))
+    if kind == "gem":
+        base = os.path.dirname(root)
+        argv = ["gem", "uninstall", name, "--install-dir", base, "--executables", "--ignore-dependencies"]
+        return _tool(result, argv + (["--version", version] if version and "," not in version else ["--all"]))
+    if kind == "deno":
+        return _tool(result, ["deno", "uninstall", "--global", name], _with_path(root))
+    if kind == "composer":
+        return _tool(result, ["composer", "global", "remove", name])
+    if kind == "dotnet":
+        return _tool(result, ["dotnet", "tool", "uninstall", "--global", name])
+    if kind == "snap":
+        return _admin(result, ["snap", "remove", name])
+    if kind == "flatpak":
+        return _tool(result, ["flatpak", "uninstall", "--noninteractive", name])
+    if kind == "apt":
+        return _plan_apt(result, change, siblings)
+    if kind == "pacman":
+        return _admin(result, ["pacman", "-R", "--noconfirm", name])
+    if kind == "rpm":
+        return _admin(result, ["dnf", "remove", "--assumeyes", "--noautoremove", name])
+    if kind == "node":
+        script = '. "$NVM_DIR/nvm.sh" && nvm uninstall "$1"'
+        folder = os.path.dirname(os.path.dirname(root))
+        return result.run(["bash", "-c", script, "nvm", name], {"NVM_DIR": folder})
+    if kind == "pyenv":
+        return _tool(result, ["pyenv", "uninstall", "--force", name])
+    if kind == "uv-python":
+        return _tool(result, ["uv", "python", "uninstall", name])
+    if kind == "rustup":
+        return _tool(result, ["rustup", "toolchain", "uninstall", name])
+    if kind == "extension":
+        editor = {".cursor": "cursor", ".windsurf": "windsurf", ".vscode-insiders": "code-insiders", ".vscode-oss": "codium"}.get(
+            os.path.basename(os.path.dirname(root)), "code")
+        return _tool(result, [editor, "--uninstall-extension", name])
+    if kind == "ollama":
+        return _tool(result, ["ollama", "rm", name])
+    if kind == "claude-plugin":
+        return _tool(result, ["claude", "plugin", "uninstall", name])
+    if kind == "mcp":
+        return _tool(result, ["claude", "mcp", "remove", "--scope", "user", name])
+    return result.refuse("Aftermath doesn't know how to remove this yet")
+
+
+def _missing(result, tool):
+    return result.refuse("the %s command wasn't found" % tool)
+
+
+def _tool(result, argv, env=None):
+    path = shutil.which(argv[0], path=(env or {}).get("PATH"))
+    return result.run([path] + argv[1:], env) if path else _missing(result, argv[0])
+
+
+def _is_admin():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _can_sudo():
+    try:
+        return subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _admin(result, argv):
+    if _is_admin():
+        return _tool(result, argv)
+    if _can_sudo():
+        return result.run(["sudo", "-n"] + argv, sudo=True)
+    return result.refuse(_NEEDS_ADMIN, "sudo " + " ".join(shlex.quote(a) for a in argv))
+
+
+def _plan_apt(result, change, siblings):
+    recorded = {s.name: s for s in siblings if s.kind == "apt" and s.call == change.call and s.dependency and s.action == "added"}
+    # Ask apt what would really go, and stop if that includes anything older.
+    ours = {change.name} | set(recorded)
+    removed = _apt_would_remove([change.name] + sorted(recorded))
+    if removed is None or not removed <= ours:
+        removed = _apt_would_remove([change.name])
+        if removed is None:
+            return result.refuse("apt can't work out how to remove it")
+        if not removed <= ours:
+            return result.refuse("removing it would also remove %s" % ", ".join(sorted(removed - ours)[:3]))
+    result.also = [recorded[n] for n in sorted(removed - {change.name}) if n in recorded]
+    return _admin(result, ["apt-get", "remove", "--yes"] + sorted(removed))
+
+
+def _apt_would_remove(names):
+    try:
+        done = subprocess.run(["apt-get", "--simulate", "remove"] + names, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20,
+                              env=dict(os.environ, LC_ALL="C"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode:
+        return None
+    return set(re.findall(r"^(?:Remv|Purg) (\S+)", done.stdout.decode("utf-8", "replace"), re.M))
+
+
+def _plan_pip(result, root, arguments):
+    match = re.search(r"/python(3\.\d+)(?:t)?/(?:site|dist)-packages$", root) or re.search(r"/Python/(3\.\d+)/lib/python/site-packages$", root)
+    version = match.group(1) if match else "3"
+    prefix = root.split("/lib/python")[0].split("/lib64/python")[0]
+    user_site = paths.within(root, os.path.join(paths.HOME, ".local/lib")) or "/Library/Python/" in root
+    python = _which("python" + version, prefix + "/bin") if not user_site else shutil.which("python" + version)
+    if not python and version == "3.9" and os.path.exists("/usr/bin/python3"):
+        python = "/usr/bin/python3"
+    if not python:
+        return result.refuse("python%s wasn't found" % version)
+    env = {"PIP_BREAK_SYSTEM_PACKAGES": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_ROOT_USER_ACTION": "ignore"}
+    if not user_site:
+        # Otherwise pip prefers a copy of the same package in the user folder.
+        env["PYTHONNOUSERSITE"] = "1"
+        if not os.access(root, os.W_OK):
+            return result.refuse(_NEEDS_ADMIN, "sudo %s -m pip %s" % (python, " ".join(arguments)))
+    has_pip = subprocess.run([python, "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                             env=dict(os.environ, **env)).returncode == 0
+    if has_pip:
+        return result.run([python, "-m", "pip"] + arguments, env)
+    uv = shutil.which("uv")
+    if uv:
+        words = [a for a in arguments[1:] if a != "--yes"]
+        return result.run([uv, "pip", arguments[0], "--python", python, "--break-system-packages"] + words, env)
+    return result.refuse("pip isn't available for %s" % paths.tilde(python))
+
+
+def _plan_reinstall(result, change):
+    """Put back a package that was removed, or an older version that was replaced."""
+    kind, name = change.kind, change.name
+    version = (change.before or {}).get("version") or ""
+    if change.action == "changed" and kind in ("brew", "cask", "apt", "pacman", "rpm", "snap", "flatpak"):
+        return result.refuse("%s can't go back to an older version" % collect.BY_NAME[kind].label)
+    if version == "linked" or "," in version:
+        return result.refuse("the earlier version can't be downloaded")
+    pinned = {"npm": "%s@%s", "pnpm": "%s@%s", "yarn": "%s@%s", "bun": "%s@%s", "volta": "%s@%s", "pip": "%s==%s", "pipx": "%s==%s",
+              "uv": "%s==%s"}.get(kind)
+    spec = pinned % (name, version) if pinned and version else name
+    if kind == "npm":
+        prefix = change.root[: -len("/lib/node_modules")]
+        npm = _which("npm", prefix + "/bin")
+        return result.run([npm, "install", "--global", "--prefix", prefix, spec], _with_path(prefix + "/bin")) if npm else _missing(result, "npm")
+    if kind == "pip":
+        return _plan_pip(result, change.root, ["install", spec])
+    commands = {
+        "brew": ["brew", "install", name], "cask": ["brew", "install", "--cask", name], "tap": ["brew", "tap", name],
+        "pnpm": ["pnpm", "add", "--global", spec], "yarn": ["yarn", "global", "add", spec], "bun": ["bun", "add", "--global", spec],
+        "volta": ["volta", "install", spec], "pipx": ["pipx", "install", "--force", spec], "uv": ["uv", "tool", "install", "--force", spec],
+        "cargo": ["cargo", "install", "--force", name] + (["--version", version] if version else []),
+        "gem": ["gem", "install", name] + (["--version", version] if version else []),
+        "composer": ["composer", "global", "require", name], "ollama": ["ollama", "pull", name],
+        "dotnet": ["dotnet", "tool", "install", "--global", name], "rustup": ["rustup", "toolchain", "install", name],
+        "extension": ["code", "--install-extension", name], "uv-python": ["uv", "python", "install", name],
+    }
+    if kind in commands:
+        return _tool(result, commands[kind])
+    if kind == "apt":
+        return _admin(result, ["apt-get", "install", "--yes", name])
+    return result.refuse("Aftermath doesn't know how to put this back")
+
+
+# --------------------------------------------------------------------------
+# Doing
+# --------------------------------------------------------------------------
+
+
+def execute(result, say):
+    """Run a plan's steps. Returns (worked, message)."""
+    messages = []
+    for step in result.steps:
+        say("  $ %s" % step.text if step.argv else "  %s" % step.text)
+        optional = getattr(step, "optional", False)
+        try:
+            if step.action:
+                messages.append(step.action())
+                continue
+            done = subprocess.run(step.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+                                  env=dict(os.environ, **step.env))
+        except (UndoFailed, files.Conflict) as problem:
+            return False, str(problem)
+        except (OSError, shutil.Error, subprocess.SubprocessError) as problem:
+            if optional:
+                continue
+            return False, str(problem)
+        if done.returncode and not optional:
+            tail = done.stdout.decode("utf-8", "replace").strip().splitlines()[-4:]
+            return False, "it failed:\n    " + "\n    ".join(tail or ["exit code %d" % done.returncode])
+    if status(result.change) != GONE:
+        return False, "the command ran, but the change is still there"
+    return True, next((m for m in reversed(messages) if m), "undone")
+
+
+def order(changes):
+    """Newest first, with things that use other things going before them."""
+    rank = {"process": 0, "container": 1, "network": 2, "volume": 3, "image": 4}
+    return sorted(changes, key=lambda c: (rank.get(c.kind, 5), -(c.call or 0), c.dependency or 0, -c.id))
+
+
+def debug(change):
+    json.dump({k: getattr(change, k) for k in change.__slots__}, sys.stdout, indent=1, default=str)
