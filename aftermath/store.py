@@ -42,7 +42,7 @@ class Change:
     """One thing that differs from before Claude touched it."""
 
     __slots__ = ("id", "session", "call", "kind", "root", "name", "action", "before", "after", "certain", "dependency",
-                 "note", "created", "updated", "status", "extra", "command")
+                 "note", "created", "updated", "status", "extra", "command", "tool_use_id")
 
     def __init__(self, row):
         for key in self.__slots__:
@@ -187,7 +187,7 @@ class Store:
         return bool(matching)
 
     def changes(self, session=None, status="open", since=None, ids=None):
-        query = "SELECT changes.*, calls.command AS command FROM changes LEFT JOIN calls ON calls.id = changes.call WHERE 1=1"
+        query = "SELECT changes.*, calls.command AS command, calls.tool_use_id AS tool_use_id FROM changes LEFT JOIN calls ON calls.id = changes.call WHERE 1=1"
         args = []
         if session:
             query += " AND changes.session=?"

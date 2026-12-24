@@ -112,18 +112,18 @@ def report_command(argv):
 
 def undo_command(argv):
     store, session = Store(), _scope(argv)
-    say = lambda line: print(line, flush=True)
+    as_json = "--json" in argv
+    say = (lambda line: None) if as_json else (lambda line: print(line, flush=True))
     planning = bool({"--plan", "--dry-run"} & set(argv))
-    words = [w for w in argv if w not in ("--plan", "--dry-run", "--yes", "-y")]
-    interactive = sys.stdin.isatty() and not _inside_claude()
+    words = [w for w in argv if w not in ("--plan", "--dry-run", "--yes", "-y", "--json")]
+    interactive = sys.stdin.isatty() and not _inside_claude() and not as_json
     named = [w for i, w in enumerate(words) if not w.startswith("-") and (i == 0 or words[i - 1] != "--session")]
     if not named:
         if not interactive and not planning:
-            print("Say which changes to undo, by number or name, or use `all`. `aftermath` lists them.", file=sys.stderr)
-            return 2
+            return _problem("say which changes to undo, by number or name, or use `all`. `aftermath` lists them.", as_json)
         items = [i for i in report.gather(store, session) if i.section != report.PERMANENT]
         if not items:
-            print("There is nothing to undo.")
+            print(json.dumps({"changes": []}) if as_json else "There is nothing to undo.")
             return 0
         if interactive and not planning:
             print(report.render(items, "pick what to undo", report.use_color(), undo_hint="type the numbers below"))
@@ -137,37 +137,62 @@ def undo_command(argv):
     try:
         chosen = undo.choose(store, words, session)
     except undo.UndoFailed as problem:
-        print("aftermath: %s" % problem, file=sys.stderr)
-        return 1
+        return _problem(str(problem), as_json)
 
     if planning or interactive:
-        _print_plans(store, chosen, say)
+        plans = _plans(store, chosen)
+        if as_json:
+            print(json.dumps({"changes": [_plan_dict(p) for p in plans]}))
+            return 0
+        _print_plans(plans, say)
         if planning:
             return 0
         if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing was changed.")
             return 0
+    elif os.environ.get("AFTERMATH_CONFIRMED") == "1":
+        pass  # someone pressed the button in the pane
     elif _inside_claude():
         with store:
             approved = store.use_ticket(os.environ.get("CLAUDE_CODE_SESSION_ID") or "", [c.id for c in chosen])
         if not approved:
-            print("aftermath: this needs your approval first. Use /aftermath:undo, or run `aftermath undo` in your own terminal.\n"
-                  "(If the list changed after you approved it, ask again.)", file=sys.stderr)
-            return 1
+            return _problem("this needs your approval first. Use /aftermath:undo, or run `aftermath undo` in your own terminal.\n"
+                            "(If the list changed after you approved it, ask again.)", as_json)
     elif not {"--yes", "-y"} & set(argv):
-        print("aftermath: nobody is here to confirm. Add --yes to go ahead.", file=sys.stderr)
-        return 1
+        return _problem("nobody is here to confirm. Add --yes to go ahead.", as_json)
 
     done, left = undo.carry_out(store, chosen, say)
-    print("\nUndone: %d. Left alone: %d." % (len(done), len(left)) if left else "\nUndone: %d." % len(done))
+    if as_json:
+        print(json.dumps({"done": [{"id": c.id, "title": report.Item(c, None).title} for c in done],
+                          "left": [{"id": c.id, "title": report.Item(c, None).title, "reason": why} for c, why in left]}))
+    else:
+        print("\nUndone: %d. Left alone: %d." % (len(done), len(left)) if left else "\nUndone: %d." % len(done))
     return 1 if left and not done else 0
 
 
-def _print_plans(store, chosen, say):
+def _problem(message, as_json=False):
+    if as_json:
+        print(json.dumps({"error": message}))
+    else:
+        print("aftermath: %s" % message, file=sys.stderr)
+    return 1
+
+
+def _plans(store, chosen):
     look, everything = undo.Look(), store.changes()
+    return [undo.plan(change, [c for c in everything if c.id != change.id], look) for change in chosen]
+
+
+def _plan_dict(plan):
+    item = report.Item(plan.change, plan)
+    return {"id": plan.change.id, "label": item.label, "title": item.title, "possible": plan.possible, "steps": [s.text for s in plan.steps],
+            "warning": plan.warning, "reason": plan.reason, "manual": plan.manual}
+
+
+def _print_plans(plans, say):
     say("")
-    for change in chosen:
-        plan = undo.plan(change, [c for c in everything if c.id != change.id], look)
+    for plan in plans:
+        change = plan.change
         if plan.possible:
             for step in plan.steps:
                 say("  #%d  %s" % (change.id, step.text))
@@ -186,8 +211,7 @@ def show_command(argv):
     try:
         chosen = undo.choose(store, argv, _scope(argv))
     except undo.UndoFailed as problem:
-        print("aftermath: %s" % problem, file=sys.stderr)
-        return 1
+        return _problem(str(problem))
     everything = store.changes()
     for change in chosen:
         plan = undo.plan(change, [c for c in everything if c.id != change.id], quick=True)
@@ -213,8 +237,7 @@ def keep_command(argv):
     try:
         chosen = undo.choose(store, argv, _scope(argv))
     except undo.UndoFailed as problem:
-        print("aftermath: %s" % problem, file=sys.stderr)
-        return 1
+        return _problem(str(problem))
     with store:
         for change in chosen:
             store.set_status(change.id, "kept")

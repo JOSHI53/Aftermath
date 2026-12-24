@@ -1,5 +1,8 @@
 {
   "description": "Notes what Claude changes outside your repo, so you can see it and undo it.",
+  "modules": [
+    "./pane.tsx"
+  ],
   "hooks": {
     "SessionStart": [
       {

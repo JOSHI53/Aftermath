@@ -1,0 +1,394 @@
+/**
+ * The live pane: `/aftermath` shows what Claude has changed outside the repo,
+ * as it happens, with a button to undo each thing.
+ *
+ * It draws what the command line tool beside it reports, and holds nothing of
+ * its own that matters: the ledger is on disk. Claude Code before 2.1.287
+ * ignores this file, and the hooks and skills work without it.
+ */
+import type { EngineInterface, Register } from 'claude-code'
+
+type Item = {
+  id: number
+  kind: string
+  group: string
+  label: string
+  title: string
+  detail: string
+  section: 'undo' | 'manual' | 'permanent'
+  size: number | null
+  command: string
+  reason: string | null
+  manual: string | null
+}
+type Report = { items: Item[]; earlier: number }
+type Plan = {
+  id: number
+  label: string
+  title: string
+  possible: boolean
+  steps: string[]
+  warning: string | null
+  reason: string | null
+  manual: string | null
+}
+type Outcome = {
+  error?: string
+  done?: { id: number; title: string }[]
+  left?: { id: number; title: string; reason: string }[]
+}
+
+const PANE = 'aftermath'
+/** Tools that can change something outside the repo. */
+const CHANGERS = /^(Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|mcp__.+)$/
+
+let report: Report | undefined
+let asking: Plan[] | undefined
+let busy = ''
+let note = ''
+let isOpen = false
+let isWide = false // every session, not only this one
+let isReading = false
+let isStale = false
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    if (e.isInteractive) {
+      // The hooks read this to point at /aftermath in their messages.
+      await $.env.set('AFTERMATH_PANE', '1')
+      $.clock.every(20_000, () => (isOpen ? refresh($) : undefined))
+    }
+    await $.command.register({
+      name: 'aftermath',
+      description: 'See what Claude changed outside your repo, live, and undo it',
+      immediate: true,
+    })
+    return started
+  })
+
+  on('command.run', { command: 'aftermath' }, async $ => {
+    note = ''
+    asking = undefined
+    const opened = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 16, columns: 64 })
+    if (!opened.isPlaced) return { text: await print($, ['report', ...(await scope($))]) }
+    isOpen = true
+    await refresh($)
+    return {}
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    isOpen = false
+    asking = undefined
+    return next(e)
+  })
+
+  // The skills ask Claude to print these. Here they can be answered at once, for no tokens.
+  on('command.run', { command: 'aftermath:report' }, async ($, e) => ({ text: await print($, ['report', ...(await scope($)), ...words(e.args)]) }))
+  on('command.run', { command: 'aftermath:scan' }, async ($, e) => ({ text: await print($, ['scan', ...words(e.args)]) }))
+  on('command.run', { command: 'aftermath:receipt' }, async ($, e) => ({ text: await print($, ['receipt', ...words(e.args)]) }))
+
+  on('command.run', { command: 'aftermath:undo' }, async ($, e, next) => {
+    const wanted = words(e.args)
+    if (!wanted.length) {
+      const opened = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 16, columns: 64 })
+      if (!opened.isPlaced) return next(e)
+      isOpen = true
+      await refresh($)
+      return {}
+    }
+    const { plans, error } = await plan($, wanted)
+    if (error) return { text: error }
+    const ready = plans.filter(p => p.possible)
+    if (!ready.length) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
+    const steps = plans.flatMap(lines)
+    const shown = steps.length > 12 ? [...steps.slice(0, 12), `and ${steps.length - 12} more`] : steps
+    let answer: string
+    try {
+      answer = await $.ui.ask(`${shown.join('\n')}\n\nUndo ${count(ready.length)}?`, { header: 'Aftermath', options: ['Undo', 'Cancel'] })
+    } catch {
+      return next(e) // nobody to ask here, or dismissed: the skill's own prompt still stands guard
+    }
+    if (answer !== 'Undo') return { text: 'Nothing was changed.' }
+    const outcome = await undo($, plans)
+    return { text: tell(outcome) }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const result = await next(e)
+    if (isOpen && CHANGERS.test(e.tool)) $.clock.after(20, () => refresh($))
+    return result
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (isOpen) $.clock.after(20, () => refresh($))
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const items = report?.items ?? []
+    const undoable = items.filter(i => i.section === 'undo')
+    const manual = items.filter(i => i.section === 'manual')
+    const permanent = items.filter(i => i.section === 'permanent')
+    const back = () => {
+      asking = undefined
+      draw($)
+    }
+
+    if (busy) {
+      return (
+        <Box flexDirection="column">
+          <Text color="claude">{busy}</Text>
+        </Box>
+      )
+    }
+
+    if (asking) {
+      const plans = asking
+      const ready = plans.filter(p => p.possible)
+      const all = plans.flatMap(p => lines(p).map((text, n) => ({ text, id: `${p.id}-${n}` })))
+      const room = Math.max(4, e.props.scroll.bodyRows - 5)
+      const only = plans.length === 1 ? plans[0] : undefined
+      return (
+        <Box flexDirection="column">
+          <Text bold>{only ? `Undo ${only.label} ${only.title}?` : `Undo ${count(ready.length)}?`}</Text>
+          <Box flexDirection="column" marginTop={1} marginBottom={1}>
+            {all.slice(0, room).map(line => (
+              <Text key={line.id} wrap="wrap">
+                {line.text}
+              </Text>
+            ))}
+            {all.length > room && <Text dimColor>{`and ${all.length - room} more`}</Text>}
+          </Box>
+          <Box flexDirection="row" columnGap={2}>
+            {ready.length > 0 && (
+              <Button key="yes" label="Undo" variant="primary" hotkey="y" autoFocus onPress={() => press($, plans)} />
+            )}
+            <Button key="no" label="Cancel" hotkey="n" onPress={back} />
+            {only && <Button key="keep" label="Keep it" hotkey="k" onPress={() => keep($, only)} />}
+          </Box>
+        </Box>
+      )
+    }
+
+    const row = (item: Item, label: string, onPress: () => Promise<void>) => (
+      <Box key={`row-${item.id}`} flexDirection="row" justifyContent="space-between" columnGap={2}>
+        <Box flexDirection="row" columnGap={1} flexShrink={1} overflow="hidden">
+          <Text bold wrap="truncate-end">
+            {item.title}
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            {facts(item)}
+          </Text>
+        </Box>
+        <Button key={`undo-${item.id}`} label={label} onPress={onPress} />
+      </Box>
+    )
+    const groups = [...new Set(undoable.map(i => i.group))]
+    const freed = bytes(undoable.reduce((sum, i) => sum + (i.size ?? 0), 0))
+    return (
+      <Box flexDirection="column">
+        {note !== '' && (
+          <Box marginBottom={1}>
+            <Text color="success" wrap="wrap">
+              {note}
+            </Text>
+          </Box>
+        )}
+        {report === undefined && <Text dimColor>Looking…</Text>}
+        {report !== undefined && items.length === 0 && (
+          <Text dimColor>{isWide ? 'Nothing outside your repos has changed.' : 'Nothing outside the repo has changed yet.'}</Text>
+        )}
+        {groups.map(group => (
+          <Box key={`group-${group}`} flexDirection="column" marginBottom={1}>
+            <Text color="suggestion">{group}</Text>
+            {undoable
+              .filter(i => i.group === group)
+              .map(item => row(item, item.kind === 'process' ? 'stop' : 'undo', () => consider($, [String(item.id)])))}
+          </Box>
+        ))}
+        {manual.length > 0 && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text color="warning">Needs you</Text>
+            {manual.map(item => (
+              <Box key={`row-${item.id}`} flexDirection="column">
+                <Text wrap="wrap">{`${item.title}: ${item.reason ?? ''}`}</Text>
+                {item.manual !== null && (
+                  <Button key={`copy-${item.id}`} label={`copy: ${item.manual}`} plain dimColor onPress={press => copy($, item.manual ?? '', press.surface)} />
+                )}
+              </Box>
+            ))}
+          </Box>
+        )}
+        {permanent.length > 0 && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text color="error">Can't be undone</Text>
+            {permanent.slice(-6).map(item => (
+              <Text key={`row-${item.id}`} dimColor wrap="truncate-end">
+                {`${item.label}: ${item.title}`}
+              </Text>
+            ))}
+            {permanent.length > 6 && <Text dimColor>{`and ${permanent.length - 6} earlier`}</Text>}
+          </Box>
+        )}
+        <Box flexDirection="row" columnGap={2}>
+          {undoable.length > 1 && (
+            <Button
+              key="all"
+              label={`Undo all ${undoable.length}${freed ? `, freeing ${freed}` : ''}`}
+              hotkey="a"
+              onPress={() => consider($, undoable.map(i => String(i.id)))}
+            />
+          )}
+          {(isWide || (report?.earlier ?? 0) > 0) && (
+            <Button
+              key="wide"
+              label={isWide ? 'Only this session' : `${report?.earlier} from other sessions`}
+              hotkey="o"
+              plain
+              dimColor
+              onPress={() => {
+                isWide = !isWide
+                note = ''
+                return refresh($)
+              }}
+            />
+          )}
+        </Box>
+      </Box>
+    )
+  })
+}
+
+// -- the command line tool --------------------------------------------------
+
+async function run($: EngineInterface, argv: string[], env: Record<string, string> = {}) {
+  const session = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: await $.session.id(), NO_COLOR: '1' }
+  return $.process.run([`${$.plugin.root}/scripts/aftermath`, ...argv], { env: { ...session, ...env }, timeoutMs: 600_000 })
+}
+
+async function print($: EngineInterface, argv: string[]): Promise<string> {
+  const { stdout, stderr } = await run($, argv, { COLUMNS: '100' })
+  return stdout.trimEnd() || stderr.trimEnd()
+}
+
+async function scope($: EngineInterface): Promise<string[]> {
+  return isWide ? ['--all'] : ['--session', await $.session.id()]
+}
+
+/** Read the ledger again and redraw. Calls that arrive while one runs share the next. */
+async function refresh($: EngineInterface): Promise<void> {
+  if (isReading) {
+    isStale = true
+    return
+  }
+  isReading = true
+  try {
+    do {
+      isStale = false
+      const { stdout } = await run($, ['report', '--json', '--compact', ...(await scope($))])
+      report = JSON.parse(stdout) as Report
+    } while (isStale)
+  } catch (problem) {
+    $.ui.log(`aftermath: ${String(problem)}`, { to: 'debug' })
+  } finally {
+    isReading = false
+  }
+  draw($)
+}
+
+async function plan($: EngineInterface, wanted: string[]): Promise<{ plans: Plan[]; error?: string }> {
+  const { stdout, stderr } = await run($, ['undo', '--plan', '--json', ...wanted, ...(await scope($))])
+  try {
+    const answer = JSON.parse(stdout) as { changes?: Plan[]; error?: string }
+    return { plans: answer.changes ?? [], error: answer.error }
+  } catch {
+    return { plans: [], error: stderr.trim() || 'Aftermath could not read its list of changes.' }
+  }
+}
+
+async function undo($: EngineInterface, plans: Plan[]): Promise<Outcome> {
+  const ids = plans.filter(p => p.possible).map(p => String(p.id))
+  const { stdout, stderr } = await run($, ['undo', ...ids, '--json', ...(await scope($))], { AFTERMATH_CONFIRMED: '1' })
+  try {
+    return JSON.parse(stdout) as Outcome
+  } catch {
+    return { error: stderr.trim() || 'The undo did not finish.' }
+  }
+}
+
+// -- presses ----------------------------------------------------------------
+
+async function consider($: EngineInterface, ids: string[]): Promise<void> {
+  const { plans, error } = await plan($, ids)
+  note = error ?? ''
+  asking = plans.length ? plans : undefined
+  if (error) return refresh($)
+  draw($)
+}
+
+async function press($: EngineInterface, plans: Plan[]): Promise<void> {
+  asking = undefined
+  busy = 'Undoing…'
+  draw($)
+  const outcome = await undo($, plans)
+  busy = ''
+  note = tell(outcome)
+  await refresh($)
+}
+
+async function keep($: EngineInterface, one: Plan): Promise<void> {
+  asking = undefined
+  await run($, ['keep', String(one.id), '--all'])
+  note = `Keeping ${one.title}.`
+  await refresh($)
+}
+
+async function copy($: EngineInterface, text: string, surface: 'terminal' | 'desktop' | 'vscode' | 'mobile'): Promise<void> {
+  const { isCopied } = await $.ui.copy({ text, surface })
+  $.ui.toast(isCopied ? 'Copied. Paste it into your own terminal.' : text)
+}
+
+function draw($: EngineInterface): void {
+  $.ui.invalidate('ui.render')
+}
+
+// -- words ------------------------------------------------------------------
+
+function words(args: string): string[] {
+  return args.split(/\s+/).filter(Boolean)
+}
+
+function count(number: number): string {
+  return number === 1 ? '1 change' : `${number} changes`
+}
+
+function lines(one: Plan): string[] {
+  if (!one.possible) return [`${one.title}: left alone, ${one.reason ?? ''}`, ...(one.manual ? [`  ${one.manual}`] : [])]
+  return [...one.steps, ...(one.warning ? [`This ${one.warning}.`] : [])]
+}
+
+function facts(item: Item): string {
+  const kind = item.group === 'Files and settings' || item.kind === 'process' ? '' : item.label
+  return [kind, item.detail, bytes(item.size ?? 0)].filter(Boolean).join('  ')
+}
+
+function tell(outcome: Outcome): string {
+  if (outcome.error) return outcome.error
+  const done = outcome.done ?? []
+  const left = outcome.left ?? []
+  const first = done.length > 3 ? `Undone: ${count(done.length)}.` : done.length ? `Undone: ${done.map(d => d.title).join(', ')}.` : ''
+  return [first, ...left.map(l => `Not undone: ${l.title}, ${l.reason}`)].filter(Boolean).join('\n')
+}
+
+function bytes(size: number): string {
+  if (size < 1024) return ''
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = size
+  for (const unit of units) {
+    value /= 1024
+    if (value < 1000) return `${value < 10 && (unit === 'GB' || unit === 'TB') ? value.toFixed(1) : Math.round(value)} ${unit}`
+  }
+  return ''
+}

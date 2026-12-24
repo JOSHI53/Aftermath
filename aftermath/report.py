@@ -122,7 +122,7 @@ class Item:
             "size": self.size, "command": self.command, "certain": bool(change.certain), "session": change.session, "when": change.created,
             "steps": [s.text for s in plan.steps] if plan else [], "warning": plan.warning if plan else None,
             "reason": plan.reason if plan else None, "manual": plan.manual if plan else None,
-            "dependencies": [c.name for c in self.extra],
+            "dependencies": [c.name for c in self.extra], "tool_use_id": change.tool_use_id,
         }
 
 
