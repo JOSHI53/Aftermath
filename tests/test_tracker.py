@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sys
 
 from .support import BREW, HOME, NPM, PROJECT, Case, Session, read, write
 
@@ -172,7 +173,7 @@ class Files(Case):
 
     def test_a_folder_left_by_an_installer(self):
         s = Session()
-        self.assertEqual(s.run("python3 -c 'import os; os.makedirs(os.path.expanduser(\"~/.sometool/bin\"))'"), ["added home .sometool"])
+        self.assertEqual(s.run("%s -c 'import os; os.makedirs(os.path.expanduser(\"~/.sometool/bin\"))'" % sys.executable), ["added home .sometool"])
 
     def test_nothing_is_recorded_for_ignored_paths(self):
         from aftermath import paths

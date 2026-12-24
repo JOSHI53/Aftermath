@@ -27,7 +27,7 @@ PORT = 8765
 
 # (name, tools it needs, command, what the report must list, commands whose output must be unchanged afterwards)
 CASES = [
-    ("Homebrew, with dependencies", "brew", "brew install fortune", ["Homebrew fortune"], ["brew list --formula -1", "brew leaves"]),
+    ("Homebrew, with dependencies", "brew", "brew install tmux", ["Homebrew tmux"], ["brew list --formula -1", "brew leaves"]),
     ("Homebrew cask", "brew mac", "brew install --cask font-inconsolata", ["Homebrew cask font-inconsolata"], ["brew list --cask -1"]),
     ("npm", "npm", "npm install -g cowsay @antfu/ni", ["npm -g cowsay", "npm -g @antfu/ni"], ["npm ls -g --depth=0 --parseable"]),
     ("npm, inside a script", "npm", "sh %(work)s/setup.sh", ["npm -g is-odd"], ["npm ls -g --depth=0 --parseable"]),

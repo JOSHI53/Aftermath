@@ -290,7 +290,7 @@ class MyEditsAndClaudes(Case):
         super().setUp()
         write("~/.zshrc", "1\n2\n3\n4\n5\n")
         self.session = Session()
-        self.session.run("sed -i 's/^2$/two/' ~/.zshrc")
+        self.session.run("perl -pi -e 's/^2$/two/' ~/.zshrc")
 
     def edit(self, old, new):
         write("~/.zshrc", read("~/.zshrc").replace(old, new))
@@ -340,8 +340,8 @@ class TheWholeSequence(Case):
     def test_the_same_with_an_edit_of_mine_in_between(self):
         write("~/.zshrc", "1\n2\n3\n4\n5\n6\n7\n8\n")
         first, second = Session("one"), Session("two")
-        first.run("sed -i 's/^1$/one/' ~/.zshrc")
-        second.run("sed -i 's/^8$/eight/' ~/.zshrc")
+        first.run("perl -pi -e 's/^1$/one/' ~/.zshrc")
+        second.run("perl -pi -e 's/^8$/eight/' ~/.zshrc")
         write("~/.zshrc", read("~/.zshrc").replace("4", "four"))
         plans = undo.plan_all(first.store, undo.choose(first.store, ["all"]))
         self.assertEqual([p.texts for p in plans], [["take Claude's edit out of ~/.zshrc and keep yours"]] * 2)

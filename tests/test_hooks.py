@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -71,7 +72,7 @@ class Sessions(Hooks):
         code = ("import subprocess,sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, "
                 "stdout=subprocess.DEVNULL).pid)")
         pid = int(subprocess.run([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE).stdout)
-        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], stderr=subprocess.DEVNULL))
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
         self.assertIn("Still running from an earlier session: python", self.hook("SessionStart", source="startup", session_id="s2")["systemMessage"])
         self.assertIsNone(self.hook("SessionStart", source="startup", session_id="s3"))
 

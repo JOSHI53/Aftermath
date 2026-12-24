@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+    paths-ignore: ["**.md", "assets/**", ".github/ISSUE_TEMPLATE/**"]
+  pull_request:
+    paths-ignore: ["**.md", "assets/**", ".github/ISSUE_TEMPLATE/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Unit tests
+        run: python3 -m unittest
+
+      # Installs real things with Homebrew, npm, Docker and the rest, undoes them,
+      # and checks that each manager lists exactly what it did before.
+      - name: Install and undo with the real tools
+        if: success() || failure()
+        run: python3 tests/real.py
+
+      - name: The same on Fedora and Arch
+        if: runner.os == 'Linux' && (success() || failure())
+        run: |
+          run() { docker run --rm -e CI=1 -v "$PWD:/src:ro" "$1" sh -c "$2 && python3 /src/tests/real.py $3"; }
+          run fedora:latest "dnf install -y -q python3" dnf & fedora=$!
+          run archlinux:latest "pacman -Sy --noconfirm --needed python" pacman & arch=$!
+          wait $fedora && wait $arch
+
+      - name: Unit tests on Python 3.8
+        if: runner.os == 'Linux' && (success() || failure())
+        run: docker run --rm -v "$PWD:/src:ro" -w /src python:3.8-slim python3 -m unittest
+
+      - name: The pane, in the current Claude Code
+        if: runner.os == 'Linux' && (success() || failure())
+        run: |
+          npm install --global --silent @anthropic-ai/claude-code
+          claude plugin validate .
+          claude plugin test .
