@@ -128,6 +128,8 @@ def reset():
         os.unlink(BASE + "/tools.log")
     for folder in (PROJECT + "/.git", BIN, BREW + "/Cellar", BREW + "/opt", BREW + "/Caskroom", NPM + "/lib/node_modules", NPM + "/bin"):
         os.makedirs(folder)
+    if sys.platform == "darwin":
+        os.makedirs(HOME + "/Library")  # every Mac has one, and Apple's Python would make it in the middle of a test
     script = BIN + "/tool"
     write(script, _TOOL % (sys.executable, BREW, NPM, HOME))
     os.chmod(script, 0o755)
