@@ -532,6 +532,20 @@ class FolderKind(Kind):
         return os.path.join(root, name)
 
 
+class Gem(FolderKind):
+    """Ruby gems. Several versions of one gem can sit side by side."""
+
+    def __init__(self, name):
+        super().__init__(name, "gem", _gem_specs, files=True, pattern=r"^(.+?)-(\d[^-]*)(?:-.+)?\.gemspec$")
+
+    def needed(self, root, leaving):
+        needed = set()
+        for entry, name, _ in self._entries(root):
+            if name not in leaving:
+                needed.update(re.findall(r"add_(?:runtime_)?dependency\(%q<([^>]+)>", _read(os.path.join(root, entry))))
+        return needed
+
+
 def _go_bins():
     gopath = (os.environ.get("GOPATH") or HOME + "/go").split(os.pathsep)[0]
     return [os.environ.get("GOBIN") or gopath + "/bin"]
@@ -834,7 +848,7 @@ ALL = [
     UvTool("uv"),
     Cargo("cargo"),
     FolderKind("go", "go install", _go_bins, files=True),
-    FolderKind("gem", "gem", _gem_specs, files=True, pattern=r"^(.+?)-(\d[^-]*)(?:-.+)?\.gemspec$"),
+    Gem("gem"),
     FolderKind("deno", "deno", lambda: [_env_dir("DENO_INSTALL", ".deno") + "/bin"], files=True, skip=("deno",)),
     ManifestGlobals("composer", "composer global", lambda: [HOME + "/.composer/composer.json", paths.CONFIG_HOME + "/composer/composer.json"], "require"),
     FolderKind("dotnet", "dotnet tool", lambda: _home(".dotnet/tools/.store")),

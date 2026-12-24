@@ -1,8 +1,9 @@
 """Undo: it reverses what was recorded, and nothing else."""
 
 import os
+from unittest import mock
 
-from .support import BREW, HOME, NPM, Case, Session, read, tools_run, write
+from .support import BIN, BREW, HOME, NPM, Case, Session, read, tools_run, write
 
 from aftermath import undo
 
@@ -190,3 +191,215 @@ class Folders(Case):
         self.assertFalse(os.path.exists(HOME + "/made"))
         trash = [os.path.join(f, n) for f, _, names in os.walk(os.environ["AFTERMATH_HOME"] + "/trash") for n in names]
         self.assertEqual([read(p) for p in trash], ["precious\n"])
+
+
+GEMS = HOME + "/.gem/ruby/3.3.0/specifications"
+GEM = """#!/bin/sh
+# gem uninstall NAME... [--version V] --install-dir DIR
+shift; names=; version='*'
+while [ $# -gt 0 ]; do case $1 in
+  --version) version=$2; shift 2;; --install-dir) dir=$2; shift 2;; -*) shift;; *) names="$names $1"; shift;;
+esac; done
+for name in $names; do rm "$dir"/specifications/$name-$version.gemspec || exit 1; done
+"""
+
+
+def gem(name, version, *needs):
+    """Leaves the file RubyGems would."""
+    lines = ['  s.add_runtime_dependency(%%q<%s>.freeze, [">= 0"])' % n for n in needs] + ['  s.add_development_dependency(%q<rake>.freeze, [">= 0"])']
+    write("%s/%s-%s.gemspec" % (GEMS, name, version), "Gem::Specification.new do |s|\n%s\nend\n" % "\n".join(lines))
+
+
+def steps(session):
+    """What `undo all` would do, or why not."""
+    plans = undo.plan_all(session.store, undo.choose(session.store, ["all"], session.name))
+    return [step.text.split(" --install-dir")[0] for p in plans for step in p.steps] + [p.reason for p in plans if p.reason]
+
+
+class Gems(Case):
+    def setUp(self):
+        super().setUp()
+        write(BIN + "/gem", GEM)
+        os.chmod(BIN + "/gem", 0o755)
+        gem("rake", "13.0")
+
+    def install(self, *gems):
+        s = Session()
+        call = s.before("gem install lolcat")
+        for each in gems:
+            gem(*each)
+        s.after(call, "gem install lolcat")
+        return s
+
+    def test_what_came_along_goes_too(self):
+        s = self.install(("lolcat", "100.0.1", "paint", "optimist"), ("paint", "2.3.0"), ("optimist", "3.0.1"))
+        self.assertEqual(sorted(s.changes()), ["added gem lolcat", "added gem optimist (dependency)", "added gem paint (dependency)"])
+        self.assertEqual(steps(s), ["gem uninstall lolcat optimist paint --all"])
+        self.assertEqual(s.undo(), (["added gem lolcat"], []))
+        self.assertEqual((os.listdir(GEMS), s.changes()), (["rake-13.0.gemspec"], []))
+
+    def test_one_that_something_else_needs_stays(self):
+        s = self.install(("lolcat", "100.0.1", "paint"), ("paint", "2.3.0"))
+        gem("mine", "1.0", "paint")
+        self.assertEqual(steps(s), ["gem uninstall lolcat --all"])
+        gem("mine", "1.0", "lolcat")
+        self.assertEqual(steps(s), ["something else you have installed needs it now"])
+
+    def test_only_the_version_that_was_added(self):
+        gem("lolcat", "99.0.0")
+        s = self.install(("lolcat", "100.0.1"))
+        self.assertEqual(s.changes(), ["changed gem lolcat"])
+        self.assertEqual(steps(s), ["gem uninstall lolcat --version 100.0.1"])
+        s.undo()
+        self.assertEqual((sorted(os.listdir(GEMS)), s.changes()), (["lolcat-99.0.0.gemspec", "rake-13.0.gemspec"], []))
+
+    def test_a_version_i_added_later_stays(self):
+        s = self.install(("lolcat", "100.0.1"))
+        gem("lolcat", "99.0.0")
+        self.assertEqual(steps(s), ["gem uninstall lolcat --version 100.0.1"])
+
+
+class SystemPackages(Case):
+    """dnf would also remove whatever needs the package, so rpm is asked first."""
+
+    def plan(self, *refused):
+        s = Session()
+        with s.store:
+            for name, dependency in (("main", False), ("dep", True)):
+                s.store.record(s.name, None, "rpm", "/rpmdb.sqlite", name, "added", None, {"version": "1"}, dependency=dependency)
+        asked = []
+
+        def succeeds(argv):
+            asked.append(" ".join(argv))
+            return not set(refused) & set(argv)
+
+        with mock.patch.multiple(undo, _is_admin=lambda: True, _succeeds=succeeds, _tool=lambda result, argv: result.run(argv), status=lambda *_: undo.STILL):
+            return steps(s), asked
+
+    def test_with_what_came_along(self):
+        remove = "dnf remove --assumeyes --setopt=clean_requirements_on_remove=False main"
+        self.assertEqual(self.plan(), ([remove + " dep"], ["rpm --erase --test main dep"]))
+        self.assertEqual(self.plan("dep")[0], [remove])
+        self.assertEqual(self.plan("main")[0], ["something else you have installed needs it now"])
+
+
+class MyEditsAndClaudes(Case):
+    """A dotfile holds lines from both. Undo takes out Claude's and leaves mine."""
+
+    def setUp(self):
+        super().setUp()
+        write("~/.zshrc", "1\n2\n3\n4\n5\n")
+        self.session = Session()
+        self.session.run("sed -i 's/^2$/two/' ~/.zshrc")
+
+    def edit(self, old, new):
+        write("~/.zshrc", read("~/.zshrc").replace(old, new))
+
+    def test_a_later_edit_of_mine_stays(self):
+        for mine in (("5", "five"), ("3", "three")):  # further down, and right beside it
+            self.edit(*mine)
+        self.assertEqual(self.session.undo(), (["changed file ~/.zshrc"], []))
+        self.assertEqual(read("~/.zshrc"), "1\n2\nthree\n4\nfive\n")
+        self.assertEqual(self.session.changes(), [])
+
+    def test_the_line_i_edited_after_claude_is_left_to_me(self):
+        self.edit("two", "zwei")
+        self.assertEqual(self.session.undo()[1], [("changed file ~/.zshrc", "it was edited again in the same place")])
+        self.assertEqual(read("~/.zshrc"), "1\nzwei\n3\n4\n5\n")
+
+    def test_once_i_took_it_out_myself_it_is_no_longer_listed(self):
+        from aftermath import report
+
+        self.edit("5\n", "five")
+        self.assertEqual(len(report.gather(self.session.store)), 1)
+        self.edit("two", "2")
+        self.assertEqual(report.gather(self.session.store), [])
+        self.assertEqual(read("~/.zshrc"), "1\n2\n3\n4\nfive")
+
+
+class TheWholeSequence(Case):
+    """What is shown for approval is what runs, also when one step changes what the next one finds."""
+
+    def test_two_packages_where_one_needs_the_other(self):
+        s = Session()
+        s.run("brew install jq oniguruma")
+        self.assertEqual(steps(s), ["brew uninstall --formula jq", "brew uninstall --formula oniguruma"])
+        self.assertEqual(s.undo(), (["added brew jq", "added brew oniguruma"], []))
+        self.assertEqual(cellar(), [])
+
+    def test_one_file_changed_in_two_sessions(self):
+        write("~/.zshrc", "mine\n")
+        first, second = Session("one"), Session("two")
+        first.run("echo first >> ~/.zshrc")
+        second.run("echo second >> ~/.zshrc")
+        plans = undo.plan_all(first.store, undo.choose(first.store, ["all"]))
+        self.assertEqual([p.texts for p in plans], [["restore ~/.zshrc as it was"], ["restore ~/.zshrc as it was"]])
+        done, left = undo.carry_out(first.store, plans, lambda line: None)
+        self.assertEqual((len(done), left, read("~/.zshrc")), (2, [], "mine\n"))
+
+    def test_the_same_with_an_edit_of_mine_in_between(self):
+        write("~/.zshrc", "1\n2\n3\n4\n5\n6\n7\n8\n")
+        first, second = Session("one"), Session("two")
+        first.run("sed -i 's/^1$/one/' ~/.zshrc")
+        second.run("sed -i 's/^8$/eight/' ~/.zshrc")
+        write("~/.zshrc", read("~/.zshrc").replace("4", "four"))
+        plans = undo.plan_all(first.store, undo.choose(first.store, ["all"]))
+        self.assertEqual([p.texts for p in plans], [["take Claude's edit out of ~/.zshrc and keep yours"]] * 2)
+        self.assertEqual(undo.carry_out(first.store, plans, lambda line: None)[1], [])
+        self.assertEqual(read("~/.zshrc"), "1\n2\n3\nfour\n5\n6\n7\n8\n")
+
+    def test_deleted_then_made_again(self):
+        write("~/.toolrc", "mine\n")
+        first, second = Session("one"), Session("two")
+        first.run("rm ~/.toolrc")
+        second.run("echo new > ~/.toolrc")
+        plans = undo.plan_all(first.store, undo.choose(first.store, ["all"]))
+        self.assertEqual([p.texts for p in plans], [["move ~/.toolrc to Aftermath's trash"], ["restore ~/.toolrc as it was"]])
+        self.assertEqual(undo.carry_out(first.store, plans, lambda line: None)[1], [])
+        self.assertEqual(read("~/.toolrc"), "mine\n")
+
+    def test_it_never_does_something_else_than_agreed(self):
+        write("~/.zshrc", "1\n2\n3\n4\n5\n")
+        s = Session()
+        s.run("echo 6 >> ~/.zshrc; npm i -g cowsay")
+        plans = undo.plan_all(s.store, undo.choose(s.store, ["all"]))
+        write("~/.zshrc", read("~/.zshrc").replace("1", "one"))
+        done, left = undo.carry_out(s.store, plans, lambda line: None)
+        self.assertEqual([c.name for c in done], ["cowsay"])
+        self.assertIn("different steps: take Claude's edit out", left[0][1])
+        self.assertEqual(read("~/.zshrc"), "one\n2\n3\n4\n5\n6\n")
+
+    def test_only_what_was_approved(self):
+        s = Session()
+        s.run("npm i -g cowsay is-odd")
+        plans = undo.plan_all(s.store, undo.choose(s.store, ["all"]))
+        ids = {p.change.name: str(p.change.id) for p in plans}
+        undo.limit_to(plans, {ids["cowsay"]: ["rm -rf /"]})
+        self.assertEqual({p.change.name: p.reason for p in plans},
+                         {"cowsay": "what it takes has changed since you approved it", "is-odd": "it wasn't in what you approved"})
+
+
+class ToldApart(Case):
+    def test_a_name_that_starts_the_same_is_still_a_dependency(self):
+        """`apt install toilet` brings toilet-fonts."""
+        s = Session()
+        from aftermath import collect
+
+        kind = collect.BY_NAME["brew"]
+        with mock.patch.object(type(kind), "is_dependency", lambda self, root, name, version="": name == "jq-fonts"):
+            self.assertEqual(sorted(s.run("brew install jq && mkdir -p %s/Cellar/jq-fonts/1.0" % BREW)),
+                             ["added brew jq", "added brew jq-fonts (dependency)", "added brew oniguruma"])
+
+
+class FindingTools(Case):
+    def test_with_the_short_path_of_a_desktop_app(self):
+        s = Session()
+        call = s.before("cargo install ripgrep")
+        write("~/.cargo/bin/rg", "x")
+        write("~/.cargo/.crates.toml", '[v1]\n"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index)" = ["rg"]\n')
+        s.after(call, "cargo install ripgrep")
+        self.assertEqual(s.changes(), ["added cargo ripgrep"])
+        self.assertEqual(steps(s), ["the cargo command wasn't found"])
+        os.chmod(write("~/.cargo/bin/cargo", "#!/bin/sh\nrustup-check || exit 1\n: > ~/.cargo/.crates.toml\n"), 0o755)
+        os.chmod(write("~/.local/bin/rustup-check", "#!/bin/sh\nexit 0\n"), 0o755)
+        self.assertEqual(s.undo(), (["added cargo ripgrep"], []))

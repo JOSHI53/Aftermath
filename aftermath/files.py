@@ -89,8 +89,6 @@ def _keep(data, sha):
 
 def load(meta):
     """The kept content for a recorded state, or None."""
-    import hashlib
-
     if not meta or not meta.get("blob"):
         return None
     try:
@@ -98,13 +96,17 @@ def load(meta):
             data = handle.read()
     except OSError:
         return None
-    return data if hashlib.sha256(data).hexdigest() == meta["blob"] else None
+    return data if digest(data) == meta["blob"] else None
+
+
+def digest(data):
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
 
 
 def describe(path, keep=True, limit=None):
     """Record a path as it is right now. None when nothing is there."""
-    import hashlib
-
     try:
         info = os.lstat(path)
     except OSError:
@@ -132,7 +134,7 @@ def describe(path, keep=True, limit=None):
             data = handle.read()
     except OSError:
         return meta
-    meta["sha"] = hashlib.sha256(data).hexdigest()
+    meta["sha"] = digest(data)
     if keep and paths.config()["backup"] and _keep(data, meta["sha"]):
         meta["blob"] = meta["sha"]
     return meta
@@ -333,7 +335,6 @@ def merge3(base, ours, theirs):
     """Apply both sets of edits to base. None when they touch the same lines."""
     import difflib
 
-
     def edits(other):
         matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
         return [(a1, a2, other[b1:b2]) for tag, a1, a2, b1, b2 in matcher.get_opcodes() if tag != "equal"]
@@ -371,15 +372,32 @@ def undone_content(before, after, current):
         if lines and not lines[-1].endswith("\n"):
             lines[-1] += "\n"
     merged = merge3(*texts)
+    if merged == texts[1]:
+        return current
     return None if merged is None else "".join(merged).encode("utf-8")
 
 
-def plan_restore(path, before, after):
+def already_out(path, before, after):
+    """Has the recorded edit been taken out by hand, in a file that has other edits since?"""
+    old, new = load(before or {}), load(after or {})
+    if old is None or new is None:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            now = handle.read()
+    except OSError:
+        return False
+    return now != new and undone_content(old, new, now) == now
+
+
+def plan_restore(path, before, after, foreseen=None):
     """Work out how to undo a file change. Returns (kind of step, detail).
 
-    Raises Conflict when it can't be done without risking someone's work.
+    `foreseen` is the (description, content) the file will have by then, when
+    another step changes it first. Raises Conflict when it can't be done without
+    risking someone's work.
     """
-    current = describe(path, keep=False)
+    current, now = foreseen or (describe(path, keep=False), None)
     if before is None:
         if current is None:
             return "gone", None
@@ -410,15 +428,16 @@ def plan_restore(path, before, after):
     if current.get("sha") and current["sha"] == after.get("sha"):
         return "write", data
     base = load(after)
-    try:
-        with open(path, "rb") as handle:
-            now = handle.read()
-    except OSError:
-        raise Conflict("it can't be read")
+    if now is None:
+        try:
+            with open(path, "rb") as handle:
+                now = handle.read()
+        except OSError:
+            raise Conflict("it can't be read")
     merged = undone_content(data, base, now) if base is not None else None
     if merged is None:
         raise Conflict("it was edited again in the same place")
-    return "merge", merged
+    return ("gone", None) if merged == now else ("merge", merged)
 
 
 def restore(path, before, step, detail, label, tree=None):

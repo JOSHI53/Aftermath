@@ -29,9 +29,11 @@ class Step:
 class Plan:
     """How to undo one change, or why it can't be undone."""
 
-    def __init__(self, change, quick=False):
+    def __init__(self, change, quick=False, going=()):
         self.change = change
         self.quick = quick  # for reports: skip the checks that start other programs
+        self.going = going  # plans that will have been carried out by then
+        self.leaves = None  # (description, content) of the file once this is done
         self.steps = []
         self.reason = None  # set when it can't be undone automatically
         self.manual = None  # a command the user can run instead
@@ -41,6 +43,16 @@ class Plan:
     @property
     def possible(self):
         return bool(self.steps) and self.reason is None
+
+    @property
+    def texts(self):
+        """The steps in words: what someone reads before saying yes."""
+        return [step.text for step in self.steps]
+
+    def gone_by_then(self):
+        """Names of the same kind, in the same place, that the plans before this one remove."""
+        same = (self.change.kind, self.change.root, "added")
+        return {c.name for p in self.going for c in [p.change] + p.also if (c.kind, c.root, c.action) == same}
 
     def refuse(self, reason, manual=None):
         self.reason, self.manual, self.steps = reason, manual, []
@@ -88,10 +100,13 @@ class Look:
             self._docker = (docker.listing(),)
         return self._docker[0]
 
-    def process(self, pid, start):
+    def processes(self):
         if self._processes is None:
             self._processes = procs.table()
-        found = self._processes.get(int(pid))
+        return self._processes
+
+    def process(self, pid, start):
+        found = self.processes().get(int(pid))
         return found if found is not None and found.start == start else None
 
 
@@ -115,7 +130,9 @@ def status(change, look=None):
         if now is not None and now["type"] == "dir" and change.extra.get("tree") and os.path.isdir(change.extra["tree"]):
             # A folder with this name exists again. That alone doesn't make it the old one.
             return GONE if files.same_tree(change.extra["tree"], change.name) else STILL
-        return GONE if files.same(now, change.before) else STILL
+        if files.same(now, change.before) or change.action == "changed" and files.already_out(change.name, change.before, change.after):
+            return GONE
+        return STILL
     source = collect.BY_NAME.get(kind)
     if source is None:
         return UNKNOWN
@@ -137,21 +154,22 @@ def status(change, look=None):
 # --------------------------------------------------------------------------
 
 
-def plan(change, siblings=(), look=None, quick=False):
+def plan(change, siblings=(), look=None, quick=False, going=()):
     """Build a Plan. `siblings` are other open changes, used to find dependencies."""
-    result = Plan(change, quick)
+    result = Plan(change, quick, going)
     if change.kind == "remote":
         return result.refuse("it was sent to another service")
     if change.kind == "connector":
         return result.refuse("it happened in another app; change it there")
+    if change.kind == "file" and any(p.leaves and p.change.name == change.name for p in going):
+        return _plan_file(result, change)
     now = status(change, look)
     if now == GONE:
         return result.refuse("it's already gone")
     if now == UNKNOWN:
         return result.refuse("Docker isn't running" if change.kind in docker.KINDS else "it can't be checked right now")
     if change.kind == "process":
-        info = change.after
-        return result.do("stop process %d (%s)" % (info["pid"], info["command"]), lambda: _stop(info))
+        return _plan_process(result, change.after, look or Look())
     if change.kind == "file":
         return _plan_file(result, change)
     if change.kind in docker.KINDS:
@@ -163,6 +181,50 @@ def plan(change, siblings=(), look=None, quick=False):
     if change.action == "added":
         return _plan_uninstall(result, change, siblings)
     return _plan_reinstall(result, change)
+
+
+def plan_all(store, chosen, look=None):
+    """A plan for each change, in the order they will be carried out.
+
+    Each one counts on the ones before it, so what is shown for approval is what
+    will run. A library that has to wait for the program using it moves behind
+    it, and something that goes along with another change isn't listed twice.
+    """
+    look, everything = look or Look(), store.changes()
+    plans, covered, waiting = [], set(), order(chosen)
+    while waiting:
+        refused, count = [], len(plans)
+        for change in waiting:
+            if change.id in covered:
+                continue
+            result = plan(change, [c for c in everything if c.id != change.id and c.id not in covered], look, going=list(plans))
+            if result.possible:
+                plans.append(result)
+                covered.update(c.id for c in [change] + result.also)
+            else:
+                refused.append(result)
+        if len(plans) == count:
+            return plans + refused
+        waiting = [r.change for r in refused]
+    return plans
+
+
+def limit_to(plans, approved):
+    """Leave out whatever isn't, word for word, what was approved ({change id: steps})."""
+    for each in plans:
+        if each.possible and each.texts != approved.get(str(each.change.id)):
+            each.refuse("what it takes has changed since you approved it" if str(each.change.id) in approved else "it wasn't in what you approved")
+    return plans
+
+
+def _plan_process(result, info, look):
+    root = look.process(info["pid"], info["start"])
+    more = len(procs.tree(look.processes(), root)) - 1
+    if root.program.lower() in ("tmux", "screen"):
+        result.warning = "closes every window in that %s server, including any you opened" % root.program.lower()
+    elif more:
+        result.warning = "also stops %s it started" % ("the process" if more == 1 else "%d processes" % more)
+    return result.do("stop process %d (%s)" % (info["pid"], info["command"]), lambda: _stop(info))
 
 
 def _stop(info):
@@ -180,7 +242,7 @@ def _plan_file(result, change):
     path, before, after = change.name, change.before, change.after
     label = "change-%s" % change.id
     try:
-        step, detail = files.plan_restore(path, before, after)
+        step, detail = files.plan_restore(path, before, after, next((p.leaves for p in reversed(result.going) if p.leaves and p.change.name == path), None))
     except files.Conflict as conflict:
         return result.refuse(str(conflict))
     if step == "gone":
@@ -188,6 +250,9 @@ def _plan_file(result, change):
     tree = change.extra.get("tree")
     if step == "tree" and not (tree and os.path.isdir(tree)):
         return result.refuse("the folder was too large to keep a copy")
+    result.leaves = (None, None) if step == "trash" else (before, detail if step == "write" else None)
+    if step == "merge":
+        result.leaves = (dict(before, sha=files.digest(detail)), detail)
     shown = paths.tilde(path)
     if step == "trash" and _is_service(path):
         _stop_service(result, path)
@@ -262,7 +327,7 @@ def _plan_cron(result, change):
 
 
 def _plan_docker(result, change, siblings):
-    engine = shutil.which("docker") or shutil.which("podman")
+    engine = _which("docker") or _which("podman")
     if change.action == "removed":
         name = (change.before or {}).get("name") or change.name[:12]
         if change.kind == "image" and name != "untagged" and engine:
@@ -285,30 +350,42 @@ def _plan_docker(result, change, siblings):
     return result.run([engine, "network", "rm", info.get("name") or change.name])
 
 
+def _search_path(*first):
+    """PATH, then the usual homes of these tools.
+
+    An app started from the desktop gets a PATH without Homebrew or Cargo in it,
+    and so do the hooks of a Claude Code it starts.
+    """
+    usual = ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/go/bin", "/snap/bin"]
+    usual += [os.path.join(paths.HOME, p) for p in (
+        ".local/bin", ".cargo/bin", ".bun/bin", ".volta/bin", ".deno/bin", "go/bin", ".rbenv/shims", ".pyenv/bin", ".pyenv/shims",
+        "Library/pnpm", ".local/share/pnpm", ".composer/vendor/bin", ".dotnet/tools", ".docker/bin", ".orbstack/bin", ".rd/bin")]
+    return os.pathsep.join(list(first) + [os.environ.get("PATH") or os.defpath] + usual)
+
+
 def _which(name, *folders):
-    for folder in folders:
-        path = os.path.join(folder, name)
-        if os.access(path, os.X_OK):
-            return path
-    return shutil.which(name)
+    return shutil.which(name, path=_search_path(*folders))
 
 
 def _with_path(*folders):
-    return {"PATH": os.pathsep.join(list(folders) + [os.environ.get("PATH", "")])}
+    return {"PATH": _search_path(*folders)}
 
 
-def _dependencies(change, siblings):
+def _came_along(change, siblings):
+    """{name: change} for the dependencies recorded with this package."""
+    return {s.name: s for s in siblings
+            if s.kind == change.kind and s.root == change.root and s.call == change.call and s.dependency and s.action == "added"}
+
+
+def _dependencies(result, siblings):
     """Dependencies recorded with this package that nothing else needs."""
+    change, gone = result.change, result.gone_by_then()
     kind = collect.BY_NAME[change.kind]
-    recorded = {s.name: s for s in siblings
-                if s.kind == change.kind and s.root == change.root and s.call == change.call and s.dependency and s.action == "added"}
     present = kind.items(change.root)
-    recorded = {n: s for n, s in recorded.items() if n in present}
-    if not hasattr(kind, "needed"):
-        return [], set()
+    recorded = {n: s for n, s in _came_along(change, siblings).items() if n in present}
     leaving = {change.name} | set(recorded)
     while True:
-        needed = kind.needed(change.root, leaving) & leaving
+        needed = kind.needed(change.root, leaving | gone) & leaving
         if change.name in needed:
             return [], needed
         if not needed & set(recorded):
@@ -318,14 +395,15 @@ def _dependencies(change, siblings):
 
 
 _NEEDS_ADMIN = "it needs an administrator password"
+_NEEDED = "something else you have installed needs it now"
 
 
 def _plan_uninstall(result, change, siblings):
     kind, root, name = change.kind, change.root, change.name
-    if kind in ("brew", "pip"):
-        result.also, blocked = _dependencies(change, siblings)
+    if kind in ("brew", "pip", "gem"):
+        result.also, blocked = _dependencies(result, siblings)
         if blocked:
-            return result.refuse("something else you have installed needs it now")
+            return result.refuse(_NEEDED)
     names = [name] + [s.name for s in result.also]
     version = (change.after or {}).get("version") or ""
 
@@ -361,9 +439,7 @@ def _plan_uninstall(result, change, siblings):
     if kind == "cargo":
         return _tool(result, ["cargo", "uninstall", "--root", root, name], _with_path(root + "/bin"))
     if kind == "gem":
-        base = os.path.dirname(root)
-        argv = ["gem", "uninstall", name, "--install-dir", base, "--executables", "--ignore-dependencies"]
-        return _tool(result, argv + (["--version", version] if version and "," not in version else ["--all"]))
+        return _plan_gem(result, [change] + result.also)
     if kind == "deno":
         return _tool(result, ["deno", "uninstall", "--global", name], _with_path(root))
     if kind == "composer":
@@ -377,9 +453,12 @@ def _plan_uninstall(result, change, siblings):
     if kind == "apt":
         return _plan_apt(result, change, siblings)
     if kind == "pacman":
-        return _admin(result, ["pacman", "-R", "--noconfirm", name])
+        # Stops by itself when something else needs one of them.
+        return _plan_together(result, change, siblings, ["pacman", "-R", "--print"], ["pacman", "-R", "--noconfirm"])
     if kind == "rpm":
-        return _admin(result, ["dnf", "remove", "--assumeyes", "--noautoremove", name])
+        # dnf removes whatever needs the package as well, so ask rpm first.
+        ask = ([] if _is_admin() else ["sudo", "-n"]) + ["rpm", "--erase", "--test"]
+        return _plan_together(result, change, siblings, ask, ["dnf", "remove", "--assumeyes", "--setopt=clean_requirements_on_remove=False"])
     if kind == "node":
         script = '. "$NVM_DIR/nvm.sh" && nvm uninstall "$1"'
         folder = os.path.dirname(os.path.dirname(root))
@@ -408,7 +487,7 @@ def _missing(result, tool):
 
 
 def _tool(result, argv, env=None):
-    path = shutil.which(argv[0], path=(env or {}).get("PATH"))
+    path = shutil.which(argv[0], path=(env or {}).get("PATH") or _search_path())
     return result.run([path] + argv[1:], env) if path else _missing(result, argv[0])
 
 
@@ -431,20 +510,61 @@ def _admin(result, argv):
     return result.refuse(_NEEDS_ADMIN, "sudo " + " ".join(shlex.quote(a) for a in argv))
 
 
+def _plan_together(result, change, siblings, ask, remove):
+    """Remove a package with the dependencies it brought, if nothing else needs them, or else alone."""
+    recorded = _came_along(change, siblings)
+    if not _is_admin() and not _can_sudo():
+        return _admin(result, remove + [change.name] + sorted(recorded))  # explains itself
+    for names in (sorted(recorded), []):
+        if result.quick or _succeeds(ask + sorted(result.gone_by_then()) + [change.name] + names):
+            result.also = [recorded[n] for n in names]
+            return _admin(result, remove + [change.name] + names)
+    return result.refuse(_NEEDED)
+
+
+def _succeeds(argv):
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _plan_gem(result, changes):
+    """Take out exactly the versions that were added, and put back any that went."""
+    base = os.path.dirname(changes[0].root)
+    options = ["--install-dir", base, "--executables", "--ignore-dependencies"]
+    versions = {c.name: _gem_versions(c) for c in changes}
+    present = collect.BY_NAME["gem"].items(changes[0].root)
+    if all(not before and after == set(present.get(name, "").split(",")) for name, (before, after) in versions.items()):
+        return _tool(result, ["gem", "uninstall"] + [c.name for c in changes] + ["--all"] + options)
+    for name, (before, after) in versions.items():
+        for version in sorted(after - before):
+            _tool(result, ["gem", "uninstall", name, "--version", version] + options)
+        for version in sorted(before - after):
+            _tool(result, ["gem", "install", name, "--version", version, "--install-dir", base, "--no-document"])
+    return result
+
+
+def _gem_versions(change):
+    return tuple({v for v in ((side or {}).get("version") or "").split(",") if v} for side in (change.before, change.after))
+
+
 def _plan_apt(result, change, siblings):
-    recorded = {s.name: s for s in siblings if s.kind == "apt" and s.call == change.call and s.dependency and s.action == "added"}
+    recorded = _came_along(change, siblings)
     if result.quick:
         result.also = [recorded[n] for n in sorted(recorded)]
         return _admin(result, ["apt-get", "remove", "--yes", change.name] + sorted(recorded))
     # Ask apt what would really go, and stop if that includes anything older.
-    ours = {change.name} | set(recorded)
-    removed = _apt_would_remove([change.name] + sorted(recorded))
+    gone = result.gone_by_then()
+    ours = {change.name} | set(recorded) | gone
+    removed = _apt_would_remove(sorted(gone) + [change.name] + sorted(recorded))
     if removed is None or not removed <= ours:
-        removed = _apt_would_remove([change.name])
+        removed = _apt_would_remove(sorted(gone) + [change.name])
         if removed is None:
             return result.refuse("apt can't work out how to remove it")
         if not removed <= ours:
             return result.refuse("removing it would also remove %s" % ", ".join(sorted(removed - ours)[:3]))
+    removed -= gone
     result.also = [recorded[n] for n in sorted(removed - {change.name}) if n in recorded]
     return _admin(result, ["apt-get", "remove", "--yes"] + sorted(removed))
 
@@ -465,7 +585,7 @@ def _plan_pip(result, root, arguments):
     version = match.group(1) if match else "3"
     prefix = root.split("/lib/python")[0].split("/lib64/python")[0]
     user_site = paths.within(root, os.path.join(paths.HOME, ".local/lib")) or "/Library/Python/" in root
-    python = _which("python" + version, prefix + "/bin") if not user_site else shutil.which("python" + version)
+    python = _which("python" + version, prefix + "/bin") if not user_site else _which("python" + version)
     if not python and version == "3.9" and os.path.exists("/usr/bin/python3"):
         python = "/usr/bin/python3"
     if not python:
@@ -480,7 +600,7 @@ def _plan_pip(result, root, arguments):
                              env=dict(os.environ, **env)).returncode == 0
     if has_pip:
         return result.run([python, "-m", "pip"] + arguments, env)
-    uv = shutil.which("uv")
+    uv = _which("uv")
     if uv:
         words = [a for a in arguments[1:] if a != "--yes"]
         return result.run([uv, "pip", arguments[0], "--python", python, "--break-system-packages"] + words, env)
@@ -491,6 +611,8 @@ def _plan_reinstall(result, change):
     """Put back a package that was removed, or an older version that was replaced."""
     kind, name = change.kind, change.name
     version = (change.before or {}).get("version") or ""
+    if kind == "gem":
+        return _plan_gem(result, [change])
     if change.action == "changed" and kind in ("brew", "cask", "apt", "pacman", "rpm", "snap", "flatpak"):
         return result.refuse("%s can't go back to an older version" % collect.BY_NAME[kind].label)
     if version == "linked" or "," in version:
@@ -509,7 +631,6 @@ def _plan_reinstall(result, change):
         "pnpm": ["pnpm", "add", "--global", spec], "yarn": ["yarn", "global", "add", spec], "bun": ["bun", "add", "--global", spec],
         "volta": ["volta", "install", spec], "pipx": ["pipx", "install", "--force", spec], "uv": ["uv", "tool", "install", "--force", spec],
         "cargo": ["cargo", "install", "--force", name] + (["--version", version] if version else []),
-        "gem": ["gem", "install", name] + (["--version", version] if version else []),
         "composer": ["composer", "global", "require", name], "ollama": ["ollama", "pull", name],
         "dotnet": ["dotnet", "tool", "install", "--global", name], "rustup": ["rustup", "toolchain", "install", name],
         "extension": ["code", "--install-extension", name], "uv-python": ["uv", "python", "install", name],
@@ -537,7 +658,7 @@ def execute(result, say):
                 messages.append(step.action())
                 continue
             done = subprocess.run(step.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
-                                  env=dict(os.environ, **step.env))
+                                  env=dict(os.environ, **dict(_with_path(), **step.env)))
         except (UndoFailed, files.Conflict) as problem:
             return False, str(problem)
         except (OSError, shutil.Error, subprocess.SubprocessError) as problem:
@@ -547,7 +668,11 @@ def execute(result, say):
         if done.returncode and not optional:
             tail = done.stdout.decode("utf-8", "replace").strip().splitlines()[-4:]
             return False, "it failed:\n    " + "\n    ".join(tail or ["exit code %d" % done.returncode])
-    if status(result.change) != GONE:
+    if result.leaves and result.leaves[0]:
+        worked = files.same(files.describe(result.change.name, keep=False), result.leaves[0])
+    else:
+        worked = status(result.change) == GONE
+    if not worked:
         return False, "the command ran, but the change is still there"
     return True, next((m for m in reversed(messages) if m), "undone")
 
@@ -623,41 +748,42 @@ def _match(changes, word, scope):
     return near or named
 
 
-def carry_out(store, chosen, say):
-    """Undo changes in a safe order. Returns (undone, [(change, why not)])."""
+def carry_out(store, plans, say):
+    """Carry out plans from plan_all(). Returns (undone, [(change, why not)]).
+
+    Each is worked out once more just before it runs, and left alone if it would
+    now take anything other than the steps that were agreed to.
+    """
     from .tracker import Tracker
 
-    done, left, covered = [], [], set()
-    everything = store.changes()
+    done, left = [], []
     try:
-        for change in order(chosen):
-            if change.id in covered:
+        for agreed in plans:
+            change, look = agreed.change, Look()
+            now = plan(change, [c for c in store.changes() if c.id != change.id], look)
+            if change.kind not in PERMANENT and status(change, look) == GONE:
+                worked, message = True, "gone along with an earlier step" if done else "it was already gone"
+            elif not (agreed.possible and now.possible):
+                refusal = agreed if not agreed.possible else now
+                left.append((change, refusal.reason))
+                say("#%d %s: left alone, %s" % (change.id, describe(change), refusal.reason))
+                if refusal.manual:
+                    say("    " + refusal.manual)
                 continue
-            look = Look()
-            result = plan(change, [c for c in everything if c.id != change.id and c.id not in covered], look)
-            if not result.possible:
-                if status(change, look) == GONE:
-                    worked, message = True, "gone along with an earlier step" if done else "it was already gone"
-                else:
-                    left.append((change, result.reason))
-                    say("#%d %s: left alone, %s" % (change.id, describe(change), result.reason))
-                    if result.manual:
-                        say("    " + result.manual)
-                    continue
+            elif now.texts != agreed.texts:
+                worked, message = False, "it would now take different steps: %s" % "; ".join(now.texts)
             else:
                 say("#%d %s" % (change.id, describe(change)))
-                worked, message = execute(result, lambda line: say("  " + line.strip()))
+                worked, message = execute(now, lambda line: say("  " + line.strip()))
             if not worked:
                 left.append((change, message))
                 say("  not undone: %s" % message)
                 continue
             say("  %s" % message)
             after = Look()
-            finished = [change] + [c for c in result.also if status(c, after) == GONE]
             with store:
-                for item in finished:
+                for item in [change] + [c for c in now.also if status(c, after) == GONE]:
                     store.set_status(item.id, "undone")
-            covered |= {c.id for c in finished}
             done.append(change)
     finally:
         # Take a fresh look, so the removals aren't reported as new changes.

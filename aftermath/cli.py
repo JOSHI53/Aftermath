@@ -135,8 +135,8 @@ def undo_command(argv):
     except undo.UndoFailed as problem:
         return _problem(str(problem), as_json)
 
+    plans = undo.plan_all(store, chosen)
     if planning or interactive:
-        plans = _plans(store, chosen)
         if as_json:
             print(json.dumps({"changes": [_plan_dict(p) for p in plans]}))
             return 0
@@ -146,18 +146,19 @@ def undo_command(argv):
         if not sure and input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing was changed.")
             return 0
-    elif os.environ.get("AFTERMATH_CONFIRMED") == "1":
-        pass  # someone pressed the button in the pane
+    elif os.environ.get("AFTERMATH_CONFIRMED"):
+        undo.limit_to(plans, json.loads(os.environ["AFTERMATH_CONFIRMED"]))  # someone read these steps in the pane and pressed the button
     elif _inside_claude():
         with store:
             approved = store.use_ticket(os.environ.get("CLAUDE_CODE_SESSION_ID") or "", [c.id for c in chosen])
-        if not approved:
+        if approved is None:
             return _problem("this needs your approval first. Use /aftermath:undo, or run `aftermath undo` in your own terminal.\n"
                             "(If the list changed after you approved it, ask again.)", as_json)
+        undo.limit_to(plans, approved)
     elif not sure:
         return _problem("nobody is here to confirm. Add --yes to go ahead.", as_json)
 
-    done, left = undo.carry_out(store, chosen, say)
+    done, left = undo.carry_out(store, plans, say)
     if as_json:
         print(json.dumps({"done": [{"id": c.id, "title": report.Item(c, None).title} for c in done],
                           "left": [{"id": c.id, "title": report.Item(c, None).title, "reason": why} for c, why in left]}))
@@ -174,14 +175,9 @@ def _problem(message, as_json=False):
     return 1
 
 
-def _plans(store, chosen):
-    look, everything = undo.Look(), store.changes()
-    return [undo.plan(change, [c for c in everything if c.id != change.id], look) for change in chosen]
-
-
 def _plan_dict(plan):
     item = report.Item(plan.change, plan)
-    return {"id": plan.change.id, "label": item.label, "title": item.title, "possible": plan.possible, "steps": [s.text for s in plan.steps],
+    return {"id": plan.change.id, "label": item.label, "title": item.title, "possible": plan.possible, "steps": plan.texts,
             "warning": plan.warning, "reason": plan.reason, "manual": plan.manual}
 
 

@@ -204,28 +204,24 @@ def _ask_before_undo(data, words):
 
     store, _ = _open()
     session = data["session_id"]
-    look = undo.Look()
     try:
         chosen = undo.choose(store, words, session)
     except undo.UndoFailed as problem:
         return _decision("deny", "Aftermath: %s" % problem)
-    everything = store.changes()
-    lines, ready = [], []
-    for change in chosen:
-        plan = undo.plan(change, [c for c in everything if c.id != change.id], look)
+    lines, ready = [], {}
+    for plan in undo.plan_all(store, chosen):
         if not plan.possible:
-            lines.append("- leave #%d %s: %s" % (change.id, undo.describe(change), plan.reason))
+            lines.append("- leave #%d %s: %s" % (plan.change.id, undo.describe(plan.change), plan.reason))
             continue
-        ready.append(change.id)
-        for step in plan.steps:
-            lines.append("- %s" % step.text)
+        ready[plan.change.id] = plan.texts
+        lines += ["- %s" % text for text in plan.texts]
         if plan.warning:
             lines.append("  This %s." % plan.warning)
     if not ready:
         return _decision("deny", "Aftermath: nothing here can be undone.\n" + "\n".join(lines[:20]))
     with store:
         store.drop_tickets(session)
-        store.issue_ticket(session, [c.id for c in chosen])
+        store.issue_ticket(session, [c.id for c in chosen], ready)
     shown = lines[:25] + (["- and %d more" % (len(lines) - 25)] if len(lines) > 25 else [])
     return _decision("ask", "Undo %s? This will:\n%s" % ("1 change" if len(ready) == 1 else "%d changes" % len(ready), "\n".join(shown)))
 
@@ -265,7 +261,7 @@ def _still_running(store, session):
     """Name dev servers and the like that outlived the session that started them."""
     from . import procs, report
 
-    found = [p for p in procs.leftovers(minimum_age=5) if p.orphan and p.session != session]
+    found = [p for p in procs.leftovers(minimum_age=5, busy=store.busy()) if p.orphan and p.session != session]
     keys = sorted(p.key for p in found)
     told = store.get("told_running") or {}
     if not found or (told.get("keys") == keys and time.time() - told.get("at", 0) < 86400):
@@ -293,7 +289,7 @@ def record_process(store, leftover):
 def note_processes(store, session):
     from . import procs
 
-    found = procs.leftovers(session)
+    found = procs.leftovers(session, busy=store.busy())
     if found:
         with store:
             for process in found:

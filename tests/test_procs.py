@@ -5,8 +5,9 @@ import signal
 import subprocess
 import sys
 import time
+from unittest import mock
 
-from .support import RUN, Case, Session
+from .support import ROOT, RUN, Case, Session
 
 from aftermath import procs
 
@@ -32,7 +33,7 @@ class Leftovers(Case):
             pass
 
     def find(self, session=SESSION):
-        return procs.leftovers(session, minimum_age=-2)
+        return procs.leftovers(session, minimum_age=-2, busy={session: None})
 
     def test_a_server_and_its_port(self):
         process, port = self.start()
@@ -76,13 +77,85 @@ class Leftovers(Case):
     def test_undo_stops_it(self):
         from aftermath import hooks
 
+        s = Session(SESSION)
+        s.run("true")
         process, port = self.start()
         time.sleep(1.1)
-        s = Session(SESSION)
         hooks.note_processes(s.store, SESSION)
         self.assertEqual(len(s.changes()), 1)
         s.undo()
         self.assertIsNotNone(process.wait(5))
+
+    def test_a_command_that_is_still_going_has_left_nothing_yet(self):
+        from aftermath import hooks
+
+        s = Session(SESSION)
+        kept = s.before("npm run dev", background=True)
+        early, _ = self.start()
+        s.after(kept, "npm run dev", background=True)
+        time.sleep(3.1)  # start times are only good to a second or two
+        going = s.before("npm test")
+        late, _ = self.start()
+        time.sleep(1.1)
+        self.assertEqual([f.root.pid for f in hooks.note_processes(s.store, SESSION)], [early.pid])
+        s.after(going, "npm test")
+        self.assertEqual([f.root.pid for f in hooks.note_processes(s.store, SESSION)], [early.pid, late.pid])
+
+    def test_the_rest_of_the_pipeline_is_not_a_leftover(self):
+        # `(sleep 1; aftermath undo all) | cat` once stopped the `cat`.
+        env = dict(os.environ, CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=SESSION, CLAUDE_CODE_CHILD_SESSION="1")
+        s = Session(SESSION)
+        s.run("true")
+        look = "import sys; sys.path.insert(0, %r); from aftermath import procs; print(len(procs.leftovers(%r, -2, busy={%r: None})))" % (ROOT, SESSION, SESSION)
+        done = subprocess.run(["sh", "-c", "(sleep 0.2; '%s' -c '%s'; true) | cat; true" % (sys.executable, look.replace("'", '"'))], env=env, stdout=subprocess.PIPE)
+        self.assertEqual(done.stdout, b"0\n")
+
+
+class MadeUp(Case):
+    """Process tables that would be awkward to set up for real."""
+
+    def table(self, *rows):
+        """(pid, parent, command, session) rows. Everything started an hour ago."""
+        found = {}
+        for pid, parent, command, session in rows:
+            found[pid] = procs.Process(pid, parent, "s%d" % pid, time.time() - 3600, command.split(), session, bool(session))
+        return found
+
+    def roots(self, table, **more):
+        return [f.main.command for f in procs.leftovers(processes=table, **more)]
+
+    def test_a_session_the_ledger_does_not_know(self):
+        table = self.table((1, 0, "init", ""), (50, 1, "claude", ""), (60, 50, "vite", "a"), (70, 1, "redis-server", "a"))
+        self.assertEqual(self.roots(table), ["redis-server"])
+        self.assertEqual(self.roots(table, busy={"a": None}), ["vite", "redis-server"])
+
+    def test_the_browser_and_editor_stay_open(self):
+        opened = ["/usr/lib/firefox/firefox http://localhost:3000", "/opt/google/chrome/chrome --profile=x", "/usr/share/code/code .", "Cursor.AppImage .",
+                  "/usr/bin/google-chrome-stable", "/opt/brave.com/brave/brave-browser", "firefox-esr"]
+        driven = ["/opt/chrome/chrome --headless=new --remote-debugging-port=0", "/ms/firefox -headless -profile x", "code-server --port 8080", "node codegen.js"]
+        table = self.table((1, 0, "init", ""), *[(100 + i, 1, c, "a") for i, c in enumerate(opened + driven)])
+        self.assertEqual(self.roots(table), driven)
+
+    def test_undo_never_stops_what_it_runs_inside(self):
+        me = os.getpid()
+        table = self.table((1, 0, "init", ""), (70, 1, "tmux new", "a"), (80, 70, "bash", "a"), (me, 80, "aftermath undo all", "a"), (90, 70, "vim", "a"))
+        with mock.patch.object(procs, "table", lambda: table), mock.patch.object(procs, "_signal") as signalled:
+            self.assertEqual(procs.stop(70, "s70"), (False, "this command is running inside it"))
+            self.assertEqual(self.roots(table), [])
+        self.assertFalse(signalled.called)
+
+    def test_the_plan_says_how_much_goes_with_it(self):
+        from aftermath import undo
+
+        s = Session(SESSION)
+        table = self.table((1, 0, "init", ""), (70, 1, "tmux new -d vite", "a"), (80, 70, "vite", "a"), (90, 70, "bash", "a"), (99, 1, "npm run dev", "a"), (100, 99, "sh -c vite", "a"))
+        with mock.patch.object(procs, "table", lambda: table):
+            for leftover in procs.leftovers(processes=table):
+                with s.store:
+                    s.store.record(SESSION, None, "process", "", leftover.key, "added", None, leftover.describe())
+            plans = [undo.plan(c, look=undo.Look()) for c in s.store.changes(SESSION)]
+        self.assertEqual([p.steps[0].text for p in plans], ["stop process 70 (tmux new -d vite)", "stop process 99 (npm run dev)"])
+        self.assertEqual([p.warning for p in plans], ["closes every window in that tmux server, including any you opened", "also stops the process it started"])
 
 
 class ReadingMacOutput(Case):

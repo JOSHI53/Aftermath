@@ -192,8 +192,8 @@ class Tracker:
             if finding.dependency is None and score < 3 and finding.kind in ("gem", "rpm", "composer"):
                 named = any(_score(f, call["command"] or "", mentions[call["id"]]) >= 3 for f in found if f.kind == finding.kind)
                 finding.dependency = named
-            elif finding.dependency and score >= 3:
-                finding.dependency = False
+            elif finding.dependency and {(finding.kind, finding.name), (finding.kind, finding.label)} & mentions[call["id"]]:
+                finding.dependency = False  # asked for by name, whatever the manager says
             self.store.record(call["session"], call["id"], finding.kind, finding.root, finding.name, finding.action,
                               finding.before, finding.after, certain=score >= 2, dependency=finding.dependency, note=finding.note)
 

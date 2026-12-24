@@ -31,6 +31,10 @@ os.environ.update(HOME=HOME, PATH=BIN + ":/usr/bin:/bin:/usr/sbin:/sbin", AFTERM
                   DOCKER_HOST="unix:///nonexistent/docker.sock", NO_COLOR="1", COLUMNS="110", LC_ALL="C.UTF-8" if sys.platform != "darwin" else "en_US.UTF-8")
 sys.path.insert(0, ROOT)
 
+from tests.machine import only_inside  # noqa: E402
+
+only_inside(BASE, RUN)
+
 _TOOL = r'''#!%s -IS
 import json, os, shutil, sys
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -180,7 +184,7 @@ class Session:
         from aftermath import undo
 
         said = []
-        done, left = undo.carry_out(self.store, undo.choose(self.store, list(words) or ["all"], self.name), said.append)
+        done, left = undo.carry_out(self.store, undo.plan_all(self.store, undo.choose(self.store, list(words) or ["all"], self.name)), said.append)
         return [describe(c) for c in done], [(describe(c), why) for c, why in left]
 
 

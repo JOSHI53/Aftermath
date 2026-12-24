@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS changes (
 );
 CREATE INDEX IF NOT EXISTS changes_open ON changes (session, status);
 CREATE UNIQUE INDEX IF NOT EXISTS changes_one ON changes (session, kind, root, name) WHERE status = 'open';
-CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, session TEXT, changes TEXT, expires REAL);
+CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, session TEXT, changes TEXT, steps TEXT, expires REAL);
 """
 
 
@@ -136,6 +136,13 @@ class Store:
             return self.db.execute("SELECT * FROM calls WHERE status='running' AND session=? ORDER BY id", (session,)).fetchall()
         return self.db.execute("SELECT * FROM calls WHERE status='running' ORDER BY id").fetchall()
 
+    def busy(self):
+        """Every session that has run a command, with when its oldest one still going began (or None)."""
+        rows = self.db.execute(
+            "SELECT session, MIN(CASE WHEN status='running' AND background=0 AND tool IN ('Bash','PowerShell') AND expires>? THEN started END)"
+            " FROM calls GROUP BY session", (time.time(),))
+        return {row[0]: row[1] for row in rows}
+
     def finish_call(self, call_id, status="done"):
         self.db.execute("UPDATE calls SET status=?, ended=?, before=NULL WHERE id=?", (status, time.time(), call_id))
 
@@ -225,23 +232,24 @@ class Store:
 
     # -- approval tickets --------------------------------------------------
 
-    def issue_ticket(self, session, ids, seconds=900):
+    def issue_ticket(self, session, ids, steps, seconds=900):
+        """Note what someone is about to be asked to approve: {change id: steps}."""
         self.db.execute("DELETE FROM tickets WHERE expires<?", (time.time(),))
-        self.db.execute("INSERT INTO tickets (session, changes, expires) VALUES (?,?,?)",
-                        (session, json.dumps(sorted(ids)), time.time() + seconds))
+        self.db.execute("INSERT INTO tickets (session, changes, steps, expires) VALUES (?,?,?,?)",
+                        (session, json.dumps(sorted(ids)), json.dumps(steps), time.time() + seconds))
 
     def drop_tickets(self, session):
         """An approval is only good until the session's next command."""
         self.db.execute("DELETE FROM tickets WHERE session=?", (session,))
 
     def use_ticket(self, session, ids):
-        """Consume the approval for exactly these changes. False when there is none."""
-        row = self.db.execute("SELECT id FROM tickets WHERE session=? AND changes=? AND expires>=? ORDER BY id DESC LIMIT 1",
+        """Use up the approval for exactly these changes. Returns the approved steps, or None."""
+        row = self.db.execute("SELECT id, steps FROM tickets WHERE session=? AND changes=? AND expires>=? ORDER BY id DESC LIMIT 1",
                               (session, json.dumps(sorted(ids)), time.time())).fetchone()
         if not row:
-            return False
+            return None
         self.db.execute("DELETE FROM tickets WHERE id=?", (row["id"],))
-        return True
+        return json.loads(row["steps"])
 
     # -- housekeeping ------------------------------------------------------
 

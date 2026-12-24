@@ -13,6 +13,14 @@ from .paths import LINUX, MAC
 
 _SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh", "tcsh"}
 
+# Apps a person uses. Claude may have opened one (`code .`, `xdg-open`), but by
+# now it holds their own windows. A browser driven by a test tool is fair game.
+_APPS = (r"^(?:firefox|(?:google-)?chrome|chromium|brave|msedge|microsoft-edge|opera|vivaldi|zen|librewolf|epiphany|"
+         r"code|code-insiders|codium|cursor|windsurf|zed|zeditor|sublime_text|idea|pycharm|webstorm|goland|clion|rider|phpstorm|rubymine|"
+         r"nautilus|dolphin|thunar|nemo|gnome-terminal-server|konsole|alacritty|kitty|wezterm|ghostty|slack|discord|spotify)"
+         r"(?:-(?:stable|beta|dev|nightly|esr|bin|browser|gui))*(?:\.appimage)?$")
+_AUTOMATED = ("--headless", "-headless", "--remote-debugging-p", "--enable-automation", "--marionette")
+
 
 class Process:
     __slots__ = ("pid", "ppid", "start", "started", "argv", "session", "marked", "cwd", "ports")
@@ -228,41 +236,63 @@ def short_command(argv, limit=90):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def leftovers(session=None, minimum_age=1.0, processes=None):
-    """Process trees started by Claude's commands that are still running.
+def leftovers(session=None, minimum_age=1.0, processes=None, busy=None):
+    """Process trees that Claude's commands left running.
 
-    Leaves out the process asking and everything above it, so the command that
-    prints the report never reports itself.
+    `busy` is what Store.busy() returns. A command that is still going hasn't
+    left anything behind yet, and stopping a part of it would break it, so
+    whatever started since it did is not listed. For a session the ledger
+    doesn't know, only what has outlived Claude Code itself counts.
     """
-    processes = table() if processes is None else processes
-    skip, pid = set(), os.getpid()
-    while pid in processes and pid not in skip:
-        skip.add(pid)
-        pid = processes[pid].ppid
-    children = {}
-    for process in processes.values():
-        children.setdefault(process.ppid, []).append(process)
-
+    processes, busy = table() if processes is None else processes, busy or {}
+    mine = _above(processes)
     found = []
     now = time.time()
     for process in processes.values():
-        if not process.marked or process.pid in skip or (session and process.session != session):
+        if not process.marked or process.pid in mine or (session and process.session != session):
             continue
         parent = processes.get(process.ppid)
-        if parent is not None and parent.marked and parent.pid not in skip and parent.session == process.session:
-            continue  # part of a tree already counted from its top
+        if parent is not None and parent.marked and parent.session == process.session:
+            continue  # part of a tree counted from its top, or of the very command that is asking
         if now - process.started < minimum_age:
             continue
-        members, stack = [], [process]
-        while stack:
-            current = stack.pop(0)
-            if current.pid in skip:
-                continue
-            members.append(current)
-            stack = sorted(children.get(current.pid, []), key=lambda p: p.pid) + stack
-        found.append((process, members, _is_orphan(process, processes)))
+        orphan, since = _is_orphan(process, processes), busy.get(process.session)
+        if process.session not in busy and not orphan or since is not None and process.started > since - 2:
+            continue
+        members = [p for p in tree(processes, process) if p.pid not in mine]
+        if not any(_is_app(m) for m in members):
+            found.append((process, members, orphan))
     _attach_ports([m for _, members, _ in found for m in members])
     return [Leftover(root, members, orphan) for root, members, orphan in sorted(found, key=lambda f: f[0].started)]
+
+
+def _above(processes):
+    """The process asking, and everything it runs inside."""
+    found, pid = set(), os.getpid()
+    while pid in processes and pid not in found:
+        found.add(pid)
+        pid = processes[pid].ppid
+    return found
+
+
+def tree(processes, root):
+    """A process and everything under it, parents first."""
+    children = {}
+    for process in processes.values():
+        children.setdefault(process.ppid, []).append(process)
+    found, stack, seen = [], [root], set()
+    while stack:
+        current = stack.pop(0)
+        if current.pid in seen:
+            continue
+        seen.add(current.pid)
+        found.append(current)
+        stack = sorted(children.get(current.pid, []), key=lambda p: p.pid) + stack
+    return found
+
+
+def _is_app(process):
+    return bool(re.match(_APPS, process.program, re.I)) and not any(a.startswith(_AUTOMATED) for a in process.argv[1:])
 
 
 def _is_orphan(process, processes):
@@ -292,22 +322,15 @@ def stop(pid, start, patience=8.0):
     root = processes.get(int(pid))
     if root is None or root.start != start:
         return True, "it had already stopped"
-    children = {}
-    for process in processes.values():
-        children.setdefault(process.ppid, []).append(process)
-    tree, stack = [], [root]
-    while stack:
-        current = stack.pop()
-        if current.pid in (os.getpid(), 1):
-            continue
-        tree.append(current)
-        stack += children.get(current.pid, [])
-    for process in tree:
+    if root.pid in _above(processes):
+        return False, "this command is running inside it"
+    members = tree(processes, root)
+    for process in members:
         _signal(process.pid, signal.SIGTERM)
     deadline = time.monotonic() + patience
     while time.monotonic() < deadline:
         now = table()
-        alive = [p for p in tree if p.pid in now and now[p.pid].start == p.start]
+        alive = [p for p in members if p.pid in now and now[p.pid].start == p.start]
         if not alive:
             return True, "stopped"
         time.sleep(0.1)

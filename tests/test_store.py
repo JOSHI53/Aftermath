@@ -51,19 +51,19 @@ class Ledger(Case):
 
     def test_an_approval_works_once_and_only_for_the_same_changes(self):
         with self.store:
-            self.store.issue_ticket("s1", [2, 1])
-            self.assertFalse(self.store.use_ticket("s2", [1, 2]))
-            self.assertFalse(self.store.use_ticket("s1", [1]))
-            self.assertTrue(self.store.use_ticket("s1", [1, 2]))
-            self.assertFalse(self.store.use_ticket("s1", [1, 2]))
+            self.store.issue_ticket("s1", [2, 1], {1: ["rm x"]})
+            self.assertIsNone(self.store.use_ticket("s2", [1, 2]))
+            self.assertIsNone(self.store.use_ticket("s1", [1]))
+            self.assertEqual(self.store.use_ticket("s1", [1, 2]), {"1": ["rm x"]})
+            self.assertIsNone(self.store.use_ticket("s1", [1, 2]))
 
     def test_an_approval_runs_out(self):
         with self.store:
-            self.store.issue_ticket("s1", [1], seconds=-1)
-            self.assertFalse(self.store.use_ticket("s1", [1]))
-            self.store.issue_ticket("s1", [1])
+            self.store.issue_ticket("s1", [1], {}, seconds=-1)
+            self.assertIsNone(self.store.use_ticket("s1", [1]))
+            self.store.issue_ticket("s1", [1], {})
             self.store.drop_tickets("s1")
-            self.assertFalse(self.store.use_ticket("s1", [1]))
+            self.assertIsNone(self.store.use_ticket("s1", [1]))
 
     def test_a_failed_write_changes_nothing(self):
         with self.assertRaises(RuntimeError):

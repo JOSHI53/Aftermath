@@ -311,8 +311,10 @@ async function plan($: EngineInterface, wanted: string[]): Promise<{ plans: Plan
 }
 
 async function undo($: EngineInterface, plans: Plan[]): Promise<Outcome> {
-  const ids = plans.filter(p => p.possible).map(p => String(p.id))
-  const { stdout, stderr } = await run($, ['undo', ...ids, '--json', ...(await scope($))], { AFTERMATH_CONFIRMED: '1' })
+  const ready = plans.filter(p => p.possible)
+  // The steps that were on screen go along, and nothing else will be carried out.
+  const approved = JSON.stringify(Object.fromEntries(ready.map(p => [p.id, p.steps])))
+  const { stdout, stderr } = await run($, ['undo', ...ready.map(p => String(p.id)), '--json', ...(await scope($))], { AFTERMATH_CONFIRMED: approved })
   try {
     return JSON.parse(stdout) as Outcome
   } catch {
