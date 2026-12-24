@@ -138,15 +138,15 @@ _WRITES = {
 _READS = {"get", "list", "search", "read", "fetch", "find", "query", "lookup", "describe", "view", "show", "check", "count", "download",
           "validate", "preview", "suggest", "analyze", "explain", "browse", "export", "estimate", "whoami", "ping", "help"}
 # Servers that only act on this machine or only look things up.
-_LOCAL_SERVERS = re.compile(
+_LOCAL_SERVERS = (
     r"playwright|puppeteer|chrome|browser|computer|filesystem|memory|sequential|context7|serena|^ide$|desktop-commander|xcode|"
-    r"simulator|^ccd|claude-code|thinking|devtools|scratchpad|time$|fetch$|terminal", re.I)
+    r"simulator|^ccd|claude-code|thinking|devtools|scratchpad|time$|fetch$|terminal")
 
 
 def connector_effect(tool, given):
     """(service, summary) when an MCP call changed something in another app."""
     server, _, name = tool[5:].rpartition("__")
-    if not server or _LOCAL_SERVERS.search(server):
+    if not server or re.search(_LOCAL_SERVERS, server, re.I):
         return None
     words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)]
     verb = next((w for w in words if w in _READS or w in _WRITES), None)
@@ -302,8 +302,6 @@ def note_processes(store, session):
 
 
 def stop(data):
-    from . import report
-
     store, tracker = _open()
     session = data["session_id"]
     with store:
@@ -317,6 +315,8 @@ def stop(data):
         return None
     with store:
         store.db.execute("UPDATE sessions SET notified=? WHERE id=?", (max(c.id for c in fresh), session))
+    from . import report
+
     words = report.named(fresh)
     if not words or not paths.config()["notify"]:
         return None

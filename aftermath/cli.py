@@ -30,10 +30,6 @@ what would happen), --version
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["hook"]:
-        from . import hooks
-
-        return hooks.main()
     if "--version" in argv:
         print("aftermath " + __version__)
         return 0

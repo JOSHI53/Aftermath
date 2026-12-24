@@ -4,11 +4,7 @@ A file's recorded state ("meta") is a small dict: type, mode, size, mtime, the
 content hash ("sha") and, when a copy was kept, the same hash under "blob".
 """
 
-import difflib
-import glob
-import hashlib
 import os
-import shutil
 import stat
 import time
 
@@ -49,7 +45,7 @@ def watch_paths():
     else:
         patterns += ["/etc/systemd/system/*.service", "/etc/systemd/system/*.timer"]
     for pattern in patterns:
-        out += glob.glob(pattern)
+        out += paths.spread(pattern)
     return out
 
 
@@ -93,6 +89,8 @@ def _keep(data, sha):
 
 def load(meta):
     """The kept content for a recorded state, or None."""
+    import hashlib
+
     if not meta or not meta.get("blob"):
         return None
     try:
@@ -105,6 +103,8 @@ def load(meta):
 
 def describe(path, keep=True, limit=None):
     """Record a path as it is right now. None when nothing is there."""
+    import hashlib
+
     try:
         info = os.lstat(path)
     except OSError:
@@ -215,6 +215,8 @@ def _expand_glob(path):
         return [path]
     if os.path.lexists(path):
         return [path]
+    import glob
+
     return sorted(glob.glob(path))[:_MAX_PATHS]
 
 
@@ -224,6 +226,8 @@ def _link_tree(source, destination, max_files=20000, seconds=1.5):
     Links cost no disk space and take milliseconds. They only work within one
     disk, so small folders elsewhere are copied and large ones are skipped.
     """
+    import shutil
+
     if not paths.config()["backup"]:
         return None
     deadline, count, copied = time.monotonic() + seconds, 0, 0
@@ -261,6 +265,8 @@ def _link_tree(source, destination, max_files=20000, seconds=1.5):
 
 
 def discard_tree(entry):
+    import shutil
+
     tree = entry.get("tree")
     if tree and paths.within(tree, paths.TRASH_DIR):
         shutil.rmtree(tree, ignore_errors=True)
@@ -297,6 +303,8 @@ def _write(path, data, mode):
 
 def to_trash(path, label):
     """Move something aside instead of deleting it. Returns where it went."""
+    import shutil
+
     folder = os.path.join(paths.TRASH_DIR, str(label))
     paths.make_private(paths.TRASH_DIR)
     paths.make_private(folder)
@@ -310,6 +318,8 @@ def to_trash(path, label):
 
 def _copy_aside(path, label):
     """Keep what is about to be overwritten, so an undo can itself be reversed."""
+    import shutil
+
     folder = os.path.join(paths.TRASH_DIR, str(label))
     if os.path.isfile(path):
         paths.make_private(paths.TRASH_DIR)
@@ -321,6 +331,8 @@ def _copy_aside(path, label):
 
 def merge3(base, ours, theirs):
     """Apply both sets of edits to base. None when they touch the same lines."""
+    import difflib
+
 
     def edits(other):
         matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
@@ -411,6 +423,8 @@ def plan_restore(path, before, after):
 
 def restore(path, before, step, detail, label, tree=None):
     """Carry out a step from plan_restore. Returns a sentence saying what happened."""
+    import shutil
+
     if step == "trash":
         where = to_trash(path, label)
         return "moved to %s" % paths.tilde(where)
@@ -434,6 +448,8 @@ def restore(path, before, step, detail, label, tree=None):
 
 def diff_counts(before, after):
     """(lines added, lines removed) between two recorded states, or None."""
+    import difflib
+
     old, new = load(before) if before else b"", load(after) if after else b""
     if old is None or new is None:
         return None
@@ -453,6 +469,8 @@ def diff_counts(before, after):
 
 def diff_text(path, before, after, limit=60):
     """A unified diff with credentials masked, or None when it shouldn't be shown."""
+    import difflib
+
     from .shell import redact
 
     if paths.is_sensitive(path):
@@ -472,9 +490,11 @@ def diff_text(path, before, after, limit=60):
 
 def sweep(keep):
     """Delete copies nothing refers to, and old trash."""
+    import shutil
+
     cutoff = time.time() - paths.config()["retention_days"] * 86400
     recent = time.time() - 3600
-    for folder in glob.glob(paths.BLOB_DIR + "/*"):
+    for folder in paths.spread(paths.BLOB_DIR + "/*"):
         for name in os.listdir(folder):
             path = os.path.join(folder, name)
             try:
@@ -482,7 +502,7 @@ def sweep(keep):
                     os.unlink(path)
             except OSError:
                 pass
-    for entry in glob.glob(paths.TRASH_DIR + "/*"):
+    for entry in paths.spread(paths.TRASH_DIR + "/*"):
         try:
             if os.lstat(entry).st_ctime < cutoff:
                 shutil.rmtree(entry, ignore_errors=True)

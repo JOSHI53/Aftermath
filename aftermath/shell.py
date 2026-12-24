@@ -910,32 +910,39 @@ def _http_effect(name, args):
 
 _NAMES = r"token|secret|passwd|password|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential"
 _VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'&;|]+)"
-_SECRETS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "*** private key ***"),
-    (re.compile(r"(?i)(authorization\s*[:=]\s*)(\"?)(bearer|basic|token)?\s*[^\s\"']+"), r"\1\2\3 ***"),
-    (re.compile(r"(://[^/\s:@]*:)[^@\s/]+@"), r"\1***@"),
-    # Starts only where a word starts. Without that, one long word (a base64
-    # blob, say) takes minutes.
-    (re.compile(r"(?i)(?<![a-z0-9_-])([a-z0-9_-]*(?:%s)[a-z0-9_-]{0,40}[\"']?\s*[=:]\s*)%s" % (_NAMES, _VALUE)), r"\1***"),
-    (re.compile(r"(?i)(--(?:token|password|passwd|secret|api-key|apikey|access-key|auth|pass)[= ])%s" % _VALUE), r"\1***"),
-    # curl -u name:password, but not docker run -u 1000:1000.
-    (re.compile(r"(\s(?:-u|--user)[= ]?\s*[\"']?[^\s:\"'=]+:)(?!\d+(?:\s|$))[^\s\"']+"), r"\1***"),
-    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]{0,300}?\s-p)[^\s]+"), r"\1***"),
-    (re.compile(
-        r"\b(?:sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_\w{10,}|whsec_\w{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|"
-        r"xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|hf_[A-Za-z0-9]{20,}|dop_v1_\w{20,}|sbp_\w{20,}|"
-        r"shp(?:at|ca|pa|ss)_\w{20,}|SG\.[\w-]{16,}\.[\w-]{16,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|AIza[\w-]{30,})"), "***"),
-]
+def _secrets():
+    return [
+        (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "*** private key ***"),
+        (re.compile(r"(?i)(authorization\s*[:=]\s*)(\"?)(bearer|basic|token)?\s*[^\s\"']+"), r"\1\2\3 ***"),
+        (re.compile(r"(://[^/\s:@]*:)[^@\s/]+@"), r"\1***@"),
+        # Starts only where a word starts. Without that, one long word (a base64
+        # blob, say) takes minutes.
+        (re.compile(r"(?i)(?<![a-z0-9_-])([a-z0-9_-]*(?:%s)[a-z0-9_-]{0,40}[\"']?\s*[=:]\s*)%s" % (_NAMES, _VALUE)), r"\1***"),
+        (re.compile(r"(?i)(--(?:token|password|passwd|secret|api-key|apikey|access-key|auth|pass)[= ])%s" % _VALUE), r"\1***"),
+        # curl -u name:password, but not docker run -u 1000:1000.
+        (re.compile(r"(\s(?:-u|--user)[= ]?\s*[\"']?[^\s:\"'=]+:)(?!\d+(?:\s|$))[^\s\"']+"), r"\1***"),
+        (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]{0,300}?\s-p)[^\s]+"), r"\1***"),
+        (re.compile(
+            r"\b(?:sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_\w{10,}|whsec_\w{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|"
+            r"xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|hf_[A-Za-z0-9]{20,}|dop_v1_\w{20,}|sbp_\w{20,}|"
+            r"shp(?:at|ca|pa|ss)_\w{20,}|SG\.[\w-]{16,}\.[\w-]{16,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|AIza[\w-]{30,})"), "***"),
+    ]
+
+
+_patterns = None
 _MOST = 20000
 
 
 def redact(text):
     """Remove things that look like credentials before anything is stored or shown."""
+    global _patterns
     if len(text) > _MOST:
         # Cutting could leave half a credential that no longer looks like one,
         # so the last word goes too.
         kept = text[:_MOST].rsplit(None, 1)
         text = (kept[0] if len(kept) > 1 else "") + " ..."
-    for pattern, replacement in _SECRETS:
+    if _patterns is None:
+        _patterns = _secrets()
+    for pattern, replacement in _patterns:
         text = pattern.sub(replacement, text)
     return text

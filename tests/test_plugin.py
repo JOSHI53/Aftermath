@@ -1,8 +1,8 @@
 """The plugin's own files: what Claude Code and its directory expect of them."""
 
+import ast
 import json
 import os
-import re
 import subprocess
 import sys
 import unittest
@@ -54,11 +54,15 @@ class Packaging(unittest.TestCase):
         names = set()
         for name in os.listdir(ROOT + "/aftermath"):
             if name.endswith(".py"):
-                names |= set(re.findall(r"^\s*(?:import|from) ([a-z_]+)", text("aftermath/" + name), re.M))
+                for node in ast.walk(ast.parse(text("aftermath/" + name))):
+                    if isinstance(node, ast.Import):
+                        names |= {alias.name.split(".")[0] for alias in node.names}
+                    elif isinstance(node, ast.ImportFrom) and not node.level:
+                        names.add(node.module.split(".")[0])
         known = getattr(sys, "stdlib_module_names", None)
         if known is None:
             self.skipTest("this Python can't list its standard library")
-        self.assertEqual(names - set(known), set())
+        self.assertEqual(names - set(known), {"aftermath"})
 
     def test_it_never_opens_a_network_connection(self):
         for name in os.listdir(ROOT + "/aftermath"):

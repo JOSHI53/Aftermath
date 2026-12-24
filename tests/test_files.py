@@ -2,6 +2,7 @@
 
 import os
 import random
+import shutil
 import stat
 
 from .support import HOME, PROJECT, STATE, Case, read, write
@@ -175,7 +176,7 @@ class Capturing(Case):
         os.symlink("run.sh", HOME + "/work/link")
         found = files.capture([(HOME + "/work", "delete")], PROJECT, "call-1")
         tree = found[HOME + "/work"]["tree"]
-        files.shutil.rmtree(HOME + "/work")
+        shutil.rmtree(HOME + "/work")
         step, detail = files.plan_restore(HOME + "/work", found[HOME + "/work"]["meta"], None)
         files.restore(HOME + "/work", found[HOME + "/work"]["meta"], step, detail, "test", tree)
         self.assertEqual(read(HOME + "/work/a/b.txt"), "deep\n")

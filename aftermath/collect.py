@@ -12,11 +12,9 @@ Comparing items before and after a command shows what it installed even when the
 install happened deep inside a script.
 """
 
-import glob
 import json
 import os
 import re
-import subprocess
 
 from . import paths
 from .paths import DATA_HOME, HOME, MAC
@@ -252,7 +250,7 @@ def _node_prefixes():
                 DATA_HOME + "/mise/installs/node/*", HOME + "/n"]
     patterns += [f + "/node-versions/*/installation" for f in fnm if f]
     for pattern in patterns:
-        found += glob.glob(pattern)
+        found += paths.spread(pattern)
     return [p for p in found if p]
 
 
@@ -292,7 +290,7 @@ class ManifestGlobals(Kind):
         self.label, self._manifests, self._field = label, manifests, field
 
     def roots(self):
-        return sorted({p for pattern in self._manifests() for p in glob.glob(pattern)})
+        return sorted({p for pattern in self._manifests() for p in paths.spread(pattern)})
 
     def items(self, root):
         found = _json(root).get(self._field)
@@ -347,7 +345,7 @@ def _python_prefixes():
         HOME + "/miniconda3", HOME + "/anaconda3", HOME + "/miniforge3", HOME + "/mambaforge", "/opt/miniconda3", "/opt/conda",
         HOME + "/.asdf/installs/python/*", DATA_HOME + "/mise/installs/python/*", DATA_HOME + "/uv/python/*",
     ):
-        found += glob.glob(pattern)
+        found += paths.spread(pattern)
     return found
 
 
@@ -363,11 +361,11 @@ class Pip(Kind):
         folders = []
         for prefix in _python_prefixes():
             for lib in ("lib", "lib64"):
-                folders += glob.glob(prefix + "/%s/python3*/site-packages" % lib)
+                folders += paths.spread(prefix + "/%s/python3*/site-packages" % lib)
                 # On Debian, /usr/lib/python3/dist-packages belongs to apt.
                 if prefix != "/usr":
-                    folders += glob.glob(prefix + "/%s/python3*/dist-packages" % lib)
-        folders += glob.glob(HOME + "/Library/Python/3*/lib/python/site-packages")
+                    folders += paths.spread(prefix + "/%s/python3*/dist-packages" % lib)
+        folders += paths.spread(HOME + "/Library/Python/3*/lib/python/site-packages")
         return [f for f in _unique_dirs(folders) if not f.startswith(("/usr/lib/", "/usr/lib64/"))]
 
     def items(self, root):
@@ -462,7 +460,7 @@ class UvTool(Kind):
         out = {}
         for name in _dirs(root):
             out[name] = ""
-            for info in glob.glob(os.path.join(glob.escape(os.path.join(root, name)), "lib/python3*/site-packages/*.dist-info")):
+            for info in paths.spread(os.path.join(root, name, "lib/python3*/site-packages/*.dist-info")):
                 dist, _, version = os.path.basename(info)[:-10].partition("-")
                 if canonical(dist) == canonical(name):
                     out[name] = version
@@ -505,7 +503,7 @@ class FolderKind(Kind):
         self._folders, self._files, self._skip, self._pattern = folders, files, set(skip), pattern
 
     def roots(self):
-        return _unique_dirs(p for pattern in self._folders() for p in ([pattern] if "*" not in pattern else glob.glob(pattern)))
+        return _unique_dirs(p for pattern in self._folders() for p in ([pattern] if "*" not in pattern else paths.spread(pattern)))
 
     def _entries(self, root):
         for entry in _ls(root):
@@ -617,6 +615,8 @@ class Rpm(Kind):
         return _mtime(root) + "," + _mtime(root + "-wal")
 
     def items(self, root):
+        import subprocess
+
         try:
             result = subprocess.run(["rpm", "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n"], stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, timeout=8)
@@ -638,12 +638,12 @@ class Ollama(Kind):
         return _unique_dirs([base + "/manifests"])
 
     def _models(self, root):
-        for path in glob.glob(root + "/*/*/*/*"):
+        for path in paths.spread(root + "/*/*/*/*"):
             registry, namespace, model, tag = path[len(root) + 1:].split("/")
             yield path, ("%s:%s" if namespace == "library" else namespace + "/%s:%s") % (model, tag)
 
     def stamp(self, root):
-        return ",".join([_mtime(root)] + [_mtime(p) for p in sorted(glob.glob(root + "/*/*") + glob.glob(root + "/*/*/*"))])
+        return ",".join([_mtime(root)] + [_mtime(p) for p in sorted(paths.spread(root + "/*/*") + paths.spread(root + "/*/*/*"))])
 
     def items(self, root):
         return {name: "" for _, name in self._models(root)}
@@ -798,6 +798,8 @@ class Crontab(Kind):
 
 
 def read_crontab():
+    import subprocess
+
     try:
         result = subprocess.run(["crontab", "-l"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
         return result.stdout.decode("utf-8", "replace") if result.returncode == 0 else ""

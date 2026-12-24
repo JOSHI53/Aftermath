@@ -1,6 +1,5 @@
 """Where things live, and what counts as outside the project."""
 
-import fnmatch
 import json
 import os
 import sys
@@ -53,13 +52,55 @@ def config():
 
 def ignored(kind, key):
     """True when the user's config says to leave this out."""
-    for pattern in config()["ignore"]:
-        if not isinstance(pattern, str):
-            continue
-        pattern = os.path.expanduser(pattern)
-        if fnmatch.fnmatch(key, pattern) or fnmatch.fnmatch("%s:%s" % (kind, key), pattern):
-            return True
-    return False
+    patterns = [os.path.expanduser(p) for p in config()["ignore"] if isinstance(p, str)]
+    if not patterns:
+        return False
+    from fnmatch import fnmatch
+
+    return any(fnmatch(key, p) or fnmatch("%s:%s" % (kind, key), p) for p in patterns)
+
+
+def like(name, pattern):
+    """Does a name match a pattern whose only wildcard is `*`?"""
+    pieces = pattern.split("*")
+    if len(pieces) == 1:
+        return name == pattern
+    if not name.startswith(pieces[0]) or not name.endswith(pieces[-1]):
+        return False
+    position = len(pieces[0])
+    for piece in pieces[1:-1]:
+        position = name.find(piece, position)
+        if position < 0:
+            return False
+        position += len(piece)
+    return position + len(pieces[-1]) <= len(name)
+
+
+def spread(pattern):
+    """Existing paths that match a pattern whose only wildcard is `*`.
+
+    glob.glob gives the same answer, but builds a regular expression for every
+    pattern. For the fifty or so looked up here that took longer than all the
+    rest of a hook.
+    """
+    first = pattern.find("*")
+    if first < 0:
+        return [pattern] if os.path.lexists(pattern) else []
+    base = pattern.rfind("/", 0, first)
+    found = [pattern[:base]]
+    for part in pattern[base + 1:].split("/"):
+        if "*" in part:
+            found = ["%s/%s" % (f, n) for f in found for n in _names(f or "/") if like(n, part) and (part[0] == "." or n[0] != ".")]
+        else:
+            found = [f for f in ("%s/%s" % (f, part) for f in found) if os.path.lexists(f)]
+    return found
+
+
+def _names(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
 
 
 def make_private(path):
@@ -181,6 +222,6 @@ def is_sensitive(path):
     name = os.path.basename(path)
     if name.endswith(".pub") or name in (".env.example", ".env.sample", ".env.template"):
         return False
-    if any(fnmatch.fnmatch(name, p) for p in _SENSITIVE_NAMES):
+    if any(like(name, p) for p in _SENSITIVE_NAMES):
         return True
     return any(path == os.path.join(HOME, p) for p in _SENSITIVE_PATHS)

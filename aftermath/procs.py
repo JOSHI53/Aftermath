@@ -7,8 +7,6 @@ can be traced to the exact session that started it, with no guessing by name.
 
 import os
 import re
-import signal
-import subprocess
 import time
 
 from .paths import LINUX, MAC
@@ -102,6 +100,8 @@ def _parse_ps(text):
 
 
 def _run(argv, timeout=4):
+    import subprocess
+
     env = dict(os.environ, LC_ALL="C", LANG="C")
     try:
         done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, env=env)
@@ -286,6 +286,8 @@ def find(pid, start):
 
 def stop(pid, start, patience=8.0):
     """Stop a process tree. Returns (stopped, message)."""
+    import signal
+
     processes = table()
     root = processes.get(int(pid))
     if root is None or root.start != start:

@@ -7,7 +7,6 @@ needed. One request to the socket takes one or two.
 import json
 import os
 import re
-import socket
 import time
 
 from .paths import HOME
@@ -54,6 +53,8 @@ def request(path, timeout=1.5, sock=None):
     sock = sock or socket_path()
     if not sock:
         return None
+    import socket
+
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.settimeout(timeout)
     try:
@@ -84,6 +85,11 @@ def request(path, timeout=1.5, sock=None):
             return [json.loads(line) for line in text.splitlines() if line.strip()]
         except ValueError:
             return None
+
+
+def _quote(text, safe=""):
+    """Percent-encode for a URL. Loading urllib for this would cost 5 ms on every hook."""
+    return "".join(c if c.isalnum() and c.isascii() or c in "-._~" + safe else "".join("%%%02X" % b for b in c.encode()) for c in text)
 
 
 def _dechunk(body):
@@ -121,9 +127,7 @@ def _seconds(value):
 def changed_since(when):
     """Did the engine create or delete anything since then? None when unknown."""
     filters = '{"type":["container","image","volume","network"],"event":["create","destroy","pull","tag","untag","delete","import","load"]}'
-    from urllib.parse import quote
-
-    events = request("/events?since=%.9f&until=%.9f&filters=%s" % (when - 1, time.time(), quote(filters)))
+    events = request("/events?since=%.9f&until=%.9f&filters=%s" % (when - 1, time.time(), _quote(filters)))
     if events is None:
         return None
     if isinstance(events, dict):
@@ -178,10 +182,8 @@ def exists(kind, identifier):
     """Is this exact object still there? None when the engine can't be reached."""
     if not socket_path():
         return None
-    from urllib.parse import quote
-
     path = {"container": "/containers/%s/json", "image": "/images/%s/json", "volume": "/volumes/%s", "network": "/networks/%s"}[kind]
-    if request(path % quote(identifier, safe=":")) is not None:
+    if request(path % _quote(identifier, safe=":")) is not None:
         return True
     return False if request("/_ping") is not None or request("/version") is not None else None
 

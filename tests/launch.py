@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from aftermath import cli, procs  # noqa: E402
+from aftermath import cli, hooks, procs  # noqa: E402
 
 RUN = os.path.basename(os.path.dirname(os.environ["AFTERMATH_HOME"]))
 real_table, real_leftovers = procs.table, procs.leftovers
@@ -25,4 +25,4 @@ def table():
 
 procs.table = table
 procs.leftovers = lambda session=None, minimum_age=1.0, processes=None: real_leftovers(session, -2, processes)
-sys.exit(cli.main())
+sys.exit(hooks.main() if sys.argv[1:2] == ["hook"] else cli.main())
