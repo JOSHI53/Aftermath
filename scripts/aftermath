@@ -1,0 +1,19 @@
+#!/bin/sh
+# Finds Python 3 and runs Aftermath with it. Hooks must never disturb a session,
+# so when there is no Python this stays silent and does nothing.
+here=${0%/*}
+for python in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 python3; do
+  # Shims from version managers take 100 ms to start, so PATH comes last.
+  case $python in
+    /usr/bin/python3)
+      [ -x "$python" ] || continue
+      # On a Mac without developer tools this file only opens an install dialog.
+      if [ -x /usr/bin/xcode-select ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then continue; fi ;;
+    /*) [ -x "$python" ] || continue ;;
+    *) command -v "$python" >/dev/null 2>&1 || continue ;;
+  esac
+  exec "$python" -I -S "$here/start.py" "$@"
+done
+[ "$1" = hook ] && exit 0
+echo "Aftermath needs Python 3.8 or newer, and none was found." >&2
+exit 1

@@ -45,6 +45,8 @@ def _marks(environ):
     """(session id, started by a tool) from an environment block."""
     session, tool, inside = "", False, False
     for entry in environ:
+        if entry.startswith("AFTERMATH_RUN="):
+            return entry[14:], True  # started by `aftermath run`
         if entry.startswith("CLAUDE_CODE_SESSION_ID="):
             session = entry[23:]
         elif entry == "CLAUDE_CODE_CHILD_SESSION=1":
@@ -80,7 +82,7 @@ def _linux():
         try:
             with open(base + "/environ", "rb") as handle:
                 raw = handle.read()
-            if b"CLAUDECODE=" in raw or b"CLAUDE_CODE_SESSION_ID=" in raw:
+            if b"CLAUDECODE=" in raw or b"CLAUDE_CODE_SESSION_ID=" in raw or b"AFTERMATH_RUN=" in raw:
                 process.session, process.marked = _marks(e.decode("utf-8", "replace") for e in raw.split(b"\0"))
         except OSError:
             pass
@@ -117,7 +119,7 @@ def _mac():
             started = 0.0
         table[pid] = Process(pid, ppid, start, started, command.split(" "))
     for pid, _, start, line in _parse_ps(_run(["ps", "-axwwE"] + columns)):
-        if pid in table and table[pid].start == start and "CLAUDE" in line:
+        if pid in table and table[pid].start == start and ("CLAUDE" in line or "AFTERMATH_RUN=" in line):
             table[pid].session, table[pid].marked = _marks(line.split(" "))
     return table
 

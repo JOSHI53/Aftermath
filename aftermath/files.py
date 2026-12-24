@@ -290,6 +290,17 @@ def to_trash(path, label):
     return target
 
 
+def _copy_aside(path, label):
+    """Keep what is about to be overwritten, so an undo can itself be reversed."""
+    folder = os.path.join(paths.TRASH_DIR, str(label))
+    if os.path.isfile(path):
+        paths.make_private(paths.TRASH_DIR)
+        paths.make_private(folder)
+        target = os.path.join(folder, os.path.basename(path))
+        shutil.copyfile(path, target)
+        os.chmod(target, 0o600)
+
+
 def merge3(base, ours, theirs):
     """Apply both sets of edits to base. None when they touch the same lines."""
 
@@ -386,6 +397,7 @@ def restore(path, before, step, detail, label, tree=None):
         where = to_trash(path, label)
         return "moved to %s" % paths.tilde(where)
     if step in ("write", "merge"):
+        _copy_aside(path, label)
         _write(path, detail, before.get("mode", 0o644))
         return "restored" if step == "write" else "took out Claude's edit and kept yours"
     if step == "link":

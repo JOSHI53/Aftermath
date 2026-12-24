@@ -5,13 +5,11 @@ else has come to rely on it since. When that can't be shown, say why and leave
 it alone. Commands are argument lists, never shell strings built from names.
 """
 
-import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
-import sys
 
 from . import collect, docker, files, paths, procs
 
@@ -31,8 +29,9 @@ class Step:
 class Plan:
     """How to undo one change, or why it can't be undone."""
 
-    def __init__(self, change):
+    def __init__(self, change, quick=False):
         self.change = change
+        self.quick = quick  # for reports: skip the checks that start other programs
         self.steps = []
         self.reason = None  # set when it can't be undone automatically
         self.manual = None  # a command the user can run instead
@@ -48,8 +47,7 @@ class Plan:
         return self
 
     def run(self, argv, env=None, sudo=False):
-        text = " ".join(shlex.quote(paths.tilde(a) if a.startswith(paths.HOME + "/") else a) for a in _short(argv))
-        self.steps.append(Step(text.replace("'~/", "~/'") if "'~/" in text else text, argv, env, None, sudo))
+        self.steps.append(Step(show(argv), argv, env, None, sudo))
         return self
 
     def do(self, text, action):
@@ -57,9 +55,15 @@ class Plan:
         return self
 
 
-def _short(argv):
-    """Show `brew uninstall jq` rather than the full path to brew."""
-    return [os.path.basename(argv[0])] + list(argv[1:])
+def show(argv):
+    """A command as someone would type it: `brew uninstall jq`, `~/.npm-global`."""
+    words = [os.path.basename(argv[0])]
+    for word in argv[1:]:
+        if word.startswith(paths.HOME + "/"):
+            words.append("~/" + shlex.quote(paths.tilde(word)[2:]))
+        else:
+            words.append(shlex.quote(word))
+    return " ".join(words)
 
 
 # --------------------------------------------------------------------------
@@ -67,18 +71,43 @@ def _short(argv):
 # --------------------------------------------------------------------------
 
 
-def status(change):
+class Look:
+    """Reads each folder once while many changes are checked."""
+
+    def __init__(self):
+        self._items, self._docker, self._processes = {}, None, None
+
+    def items(self, source, root):
+        key = (source.name, root)
+        if key not in self._items:
+            self._items[key] = source.items(root)
+        return self._items[key]
+
+    def docker(self):
+        if self._docker is None:
+            self._docker = (docker.listing(),)
+        return self._docker[0]
+
+    def process(self, pid, start):
+        if self._processes is None:
+            self._processes = procs.table()
+        found = self._processes.get(int(pid))
+        return found if found is not None and found.start == start else None
+
+
+def status(change, look=None):
     """STILL, GONE or UNKNOWN, from looking at the machine now."""
+    look = look or Look()
     kind = change.kind
     if kind in PERMANENT:
         return STILL
     if kind == "process":
-        return STILL if procs.find(change.after["pid"], change.after["start"]) else GONE
+        return STILL if look.process(change.after["pid"], change.after["start"]) else GONE
     if kind in docker.KINDS:
-        found = docker.exists(kind, change.name)
-        if found is None:
+        listing = look.docker()
+        if listing is None:
             return UNKNOWN
-        return STILL if found == (change.action == "added") else GONE
+        return STILL if (change.name in listing[kind]) == (change.action == "added") else GONE
     if kind == "file":
         now = files.describe(change.name, keep=False)
         if change.action == "added":
@@ -88,11 +117,11 @@ def status(change):
     if source is None:
         return UNKNOWN
     if kind == "cron":
-        present = change.name in source.items(change.root)
+        present = change.name in look.items(source, change.root)
         return STILL if present == (change.action == "added") else GONE
     if not os.path.exists(change.root):
         return GONE if change.action != "removed" else UNKNOWN
-    items = source.items(change.root)
+    items = look.items(source, change.root)
     if change.action == "added":
         return STILL if change.name in items else GONE
     if change.action == "removed":
@@ -105,14 +134,14 @@ def status(change):
 # --------------------------------------------------------------------------
 
 
-def plan(change, siblings=()):
+def plan(change, siblings=(), look=None, quick=False):
     """Build a Plan. `siblings` are other open changes, used to find dependencies."""
-    result = Plan(change)
+    result = Plan(change, quick)
     if change.kind == "remote":
         return result.refuse("it was sent to another service")
     if change.kind == "connector":
         return result.refuse("it happened in another app; change it there")
-    now = status(change)
+    now = status(change, look)
     if now == GONE:
         return result.refuse("it's already gone")
     if now == UNKNOWN:
@@ -401,6 +430,9 @@ def _admin(result, argv):
 
 def _plan_apt(result, change, siblings):
     recorded = {s.name: s for s in siblings if s.kind == "apt" and s.call == change.call and s.dependency and s.action == "added"}
+    if result.quick:
+        result.also = [recorded[n] for n in sorted(recorded)]
+        return _admin(result, ["apt-get", "remove", "--yes", change.name] + sorted(recorded))
     # Ask apt what would really go, and stop if that includes anything older.
     ours = {change.name} | set(recorded)
     removed = _apt_would_remove([change.name] + sorted(recorded))
@@ -441,7 +473,7 @@ def _plan_pip(result, root, arguments):
         env["PYTHONNOUSERSITE"] = "1"
         if not os.access(root, os.W_OK):
             return result.refuse(_NEEDS_ADMIN, "sudo %s -m pip %s" % (python, " ".join(arguments)))
-    has_pip = subprocess.run([python, "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+    has_pip = result.quick or subprocess.run([python, "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
                              env=dict(os.environ, **env)).returncode == 0
     if has_pip:
         return result.run([python, "-m", "pip"] + arguments, env)
@@ -520,8 +552,112 @@ def execute(result, say):
 def order(changes):
     """Newest first, with things that use other things going before them."""
     rank = {"process": 0, "container": 1, "network": 2, "volume": 3, "image": 4}
-    return sorted(changes, key=lambda c: (rank.get(c.kind, 5), -(c.call or 0), c.dependency or 0, -c.id))
+    # Within one command, packages go before the settings and folders that hold them.
+    holders = ("file", "home", "program", "app")
+    return sorted(changes, key=lambda c: (rank.get(c.kind, 5), -(c.call or 0), c.kind in holders, c.dependency or 0, -c.id))
 
 
-def debug(change):
-    json.dump({k: getattr(change, k) for k in change.__slots__}, sys.stdout, indent=1, default=str)
+# --------------------------------------------------------------------------
+# Choosing and carrying out
+# --------------------------------------------------------------------------
+
+
+def describe(change):
+    """A few words naming a change, for messages."""
+    from .report import Item
+
+    item = Item(change, None)
+    return "%s %s" % (item.label, item.title)
+
+
+def choose(store, words, session=None):
+    """The open changes that ids, names or `all` refer to."""
+    open_changes = store.changes()
+    chosen, scope, skip = [], session, False
+    for index, word in enumerate(words):
+        if word == "--session" and index + 1 < len(words):
+            scope = words[index + 1]
+    if "--all" in words:
+        scope = None
+    for word in words:
+        if skip:
+            skip = False
+            continue
+        if word.startswith("-"):
+            skip = word == "--session"
+            continue
+        for part in word.split(","):
+            part = part.strip().lstrip("#")
+            if not part:
+                continue
+            if part == "all":
+                found = [c for c in open_changes if (scope is None or c.session == scope) and c.kind not in PERMANENT]
+                if not found:
+                    raise UndoFailed("there is nothing to undo here")
+            else:
+                found = _match(open_changes, part, scope)
+            chosen += [c for c in found if c not in chosen]
+    if not chosen:
+        raise UndoFailed("say which changes to undo, by number or name, or use `all`")
+    mains = {(c.session, c.call, c.kind, c.root) for c in chosen if not c.dependency}
+    return order([c for c in chosen if not (c.dependency and (c.session, c.call, c.kind, c.root) in mains)])
+
+
+def _match(changes, word, scope):
+    if re.match(r"^\d+(-\d+)?$", word):
+        first, _, last = word.partition("-")
+        wanted = range(int(first), int(last or first) + 1)
+        found = [c for c in changes if c.id in wanted]
+        if found or last:
+            return found
+        raise UndoFailed("there is no open change #%s" % word)
+    path = os.path.normpath(os.path.expanduser(word))
+    named = [c for c in changes if word in (c.name, (c.after or c.before or {}).get("name")) or c.name == path
+             or c.kind in ("home", "program", "app") and os.path.join(c.root, c.name) == path]
+    near = [c for c in named if c.session == scope]
+    if not named:
+        raise UndoFailed("nothing called %s is on the list" % word)
+    return near or named
+
+
+def carry_out(store, chosen, say):
+    """Undo changes in a safe order. Returns (undone, [(change, why not)])."""
+    from .tracker import Tracker
+
+    done, left, covered = [], [], set()
+    everything = store.changes()
+    try:
+        for change in order(chosen):
+            if change.id in covered:
+                continue
+            look = Look()
+            result = plan(change, [c for c in everything if c.id != change.id and c.id not in covered], look)
+            if not result.possible:
+                if status(change, look) == GONE:
+                    worked, message = True, "gone along with an earlier step" if done else "it was already gone"
+                else:
+                    left.append((change, result.reason))
+                    say("#%d %s: left alone, %s" % (change.id, describe(change), result.reason))
+                    if result.manual:
+                        say("    " + result.manual)
+                    continue
+            else:
+                say("#%d %s" % (change.id, describe(change)))
+                worked, message = execute(result, lambda line: say("  " + line.strip()))
+            if not worked:
+                left.append((change, message))
+                say("  not undone: %s" % message)
+                continue
+            say("  %s" % message)
+            after = Look()
+            finished = [change] + [c for c in result.also if status(c, after) == GONE]
+            with store:
+                for item in finished:
+                    store.set_status(item.id, "undone")
+            covered |= {c.id for c in finished}
+            done.append(change)
+    finally:
+        # Take a fresh look, so the removals aren't reported as new changes.
+        with store:
+            Tracker(store).observe(record=False)
+    return done, left

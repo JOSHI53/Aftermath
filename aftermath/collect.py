@@ -44,6 +44,15 @@ def _mtime(path):
         return "-"
 
 
+def _born(path):
+    """Creation time. Linux doesn't offer one here, so use the last change to the entry."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return getattr(info, "st_birthtime", info.st_ctime)
+
+
 def _read(path, limit=None):
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -111,10 +120,7 @@ class Kind:
 
     def born(self, root, name, version=""):
         """When this item appeared, in seconds, or None when unknown."""
-        try:
-            return os.lstat(self.location(root, name, version)).st_ctime
-        except OSError:
-            return None
+        return _born(self.location(root, name, version))
 
 
 # --------------------------------------------------------------------------
@@ -349,6 +355,10 @@ class Pip(Kind):
     label = "pip"
     _infra = {"pip", "setuptools", "wheel", "distribute", "pkg-resources"}
 
+    def __init__(self, name):
+        super().__init__(name)
+        self._entries = {}  # {root: {package: folder name}}, from the last items()
+
     def roots(self):
         folders = []
         for prefix in _python_prefixes():
@@ -363,18 +373,22 @@ class Pip(Kind):
     def items(self, root):
         from .shell import canonical
 
-        out = {}
+        out, self._entries[root] = {}, {}
         for entry in _ls(root):
             if entry.endswith((".dist-info", ".egg-info")):
                 name, _, version = entry.rsplit(".", 1)[0].partition("-")
                 name = canonical(name)
                 if name not in self._infra and not name.startswith("~"):
                     out[name] = version.split("-py")[0]
+                    self._entries[root][name] = entry
         return out
 
     def _info(self, root, name, version):
         from .shell import canonical
 
+        known = self._entries.get(root, {}).get(name)
+        if known and os.path.exists(os.path.join(root, known)):
+            return os.path.join(root, known)
         for entry in _ls(root):
             if entry.endswith((".dist-info", ".egg-info")) and canonical(entry.partition("-")[0]) == name:
                 return os.path.join(root, entry)
@@ -395,6 +409,14 @@ class Pip(Kind):
         for line in _read(self._info(root, name, "") + "/RECORD").splitlines():
             out.append(line.split(",")[0].strip('"'))
         return out
+
+    def size(self, root, name):
+        """Bytes installed, from the sizes pip writes into RECORD."""
+        total = 0
+        for line in _read(self._info(root, name, "") + "/RECORD").splitlines():
+            count = line.rsplit(",", 1)[-1]
+            total += int(count) if count.isdigit() else 0
+        return total
 
     def needed(self, root, leaving):
         from .shell import canonical
@@ -555,9 +577,10 @@ class Apt(Kind):
         return out
 
     def location(self, root, name, version=""):
-        for candidate in glob.glob("/var/lib/dpkg/info/%s*.list" % glob.escape(name)):
-            if os.path.basename(candidate).split(":")[0] in (name, name + ".list"):
-                return candidate
+        for suffix in ("", ":amd64", ":arm64", ":armhf", ":i386", ":riscv64"):
+            path = "/var/lib/dpkg/info/%s%s.list" % (name, suffix)
+            if os.path.exists(path):
+                return path
         return "/var/lib/dpkg/info/%s.list" % name
 
     def is_dependency(self, root, name, version=""):

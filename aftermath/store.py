@@ -166,6 +166,8 @@ class Store:
                 (merged, _dump(after), now, call if merged != "added" else row["call"], int(bool(sure)), row["id"]),
             )
             return row["id"]
+        if after is None and self._undoes_earlier(kind, root, name, before, now):
+            return None
         cursor = self.db.execute(
             "INSERT INTO changes (session, call, kind, root, name, action, before, after, certain, dependency, note, created, updated, extra)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -173,6 +175,16 @@ class Store:
              _dump(extra)),
         )
         return cursor.lastrowid
+
+    def _undoes_earlier(self, kind, root, name, before, now):
+        """Did this remove something an earlier session had added? Then neither is worth reporting."""
+        rows = self.db.execute("SELECT id, after FROM changes WHERE kind=? AND root=? AND name=? AND action='added' AND status='open'",
+                               (kind, root, name)).fetchall()
+        # A file that was edited in between held someone's work, so its removal still counts.
+        matching = [r["id"] for r in rows if kind != "file" or _same(json.loads(r["after"] or "null"), before)]
+        for identifier in matching:
+            self.db.execute("UPDATE changes SET status='reverted', updated=? WHERE id=?", (now, identifier))
+        return bool(matching)
 
     def changes(self, session=None, status="open", since=None, ids=None):
         query = "SELECT changes.*, calls.command AS command FROM changes LEFT JOIN calls ON calls.id = changes.call WHERE 1=1"
@@ -200,6 +212,10 @@ class Store:
         self.db.execute("DELETE FROM tickets WHERE expires<?", (time.time(),))
         self.db.execute("INSERT INTO tickets (session, changes, expires) VALUES (?,?,?)",
                         (session, json.dumps(sorted(ids)), time.time() + seconds))
+
+    def drop_tickets(self, session):
+        """An approval is only good until the session's next command."""
+        self.db.execute("DELETE FROM tickets WHERE session=?", (session,))
 
     def use_ticket(self, session, ids):
         """Consume the approval for exactly these changes. False when there is none."""
