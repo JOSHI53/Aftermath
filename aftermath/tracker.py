@@ -31,6 +31,7 @@ class Tracker:
     def observe(self, command="", record=True):
         """Compare the machine with the last look and record the differences."""
         store, now = self.store, time.time()
+        collect.forget()
         last = store.get("observed_at")
         first = last is None
         candidates = [] if first or not record else self._candidates(last)
@@ -297,7 +298,7 @@ class Tracker:
     def _accept_file(self, path):
         """Note a settings file's new content so the next look doesn't report it twice."""
         mark, items = files.quick_stamp(path), self.store.items("file", "")
-        if items is None or path not in files.watch_paths():
+        if items is None or path not in items and path not in files.watch_paths():
             return
         items.pop(path, None)
         if mark:

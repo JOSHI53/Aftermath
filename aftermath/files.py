@@ -28,19 +28,22 @@ _WATCHED_CONFIG = (
 )
 _WATCHED_MAC = ("Code/User/settings.json", "Cursor/User/settings.json", "Claude/claude_desktop_config.json")
 _WATCHED_CLAUDE = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json")
-_WATCHED_SYSTEM = ("/etc/hosts", "/etc/paths", "/etc/profile", "/etc/zshrc", "/etc/bashrc", "/etc/bash.bashrc", "/etc/environment",
-                   "/etc/shells", "/etc/sudoers", "/etc/resolver")
+_WATCHED_ETC = ("hosts", "paths", "profile", "zshrc", "bashrc", "bash.bashrc", "environment", "shells", "sudoers")
+
+
+def _present(folder, wanted):
+    """Of all these files, the ones worth a look. One listing answers for most of them that they aren't there."""
+    there = set(paths.names(folder))
+    return ["%s/%s" % (folder, w) for w in wanted if w.split("/", 1)[0] in there]
 
 
 def watch_paths():
-    out = [os.path.join(HOME, w) for w in WATCHED]
-    out += [os.path.join(CONFIG_HOME, w) for w in _WATCHED_CONFIG]
-    out += [os.path.join(CLAUDE_DIR, w) for w in _WATCHED_CLAUDE]
-    out += _WATCHED_SYSTEM
+    out = _present(HOME, WATCHED) + _present(CONFIG_HOME, _WATCHED_CONFIG) + _present(CLAUDE_DIR, _WATCHED_CLAUDE)
+    out += _present("/etc", _WATCHED_ETC)
     patterns = [CONFIG_HOME + "/systemd/user/*.*", CONFIG_HOME + "/autostart/*.desktop", CONFIG_HOME + "/fish/conf.d/*.fish",
                 CLAUDE_DIR + "/agents/*.md", CLAUDE_DIR + "/commands/*.md", CLAUDE_DIR + "/skills/*/SKILL.md", "/etc/cron.d/*"]
     if MAC:
-        out += [HOME + "/Library/Application Support/" + w for w in _WATCHED_MAC]
+        out += _present(HOME + "/Library/Application Support", _WATCHED_MAC)
         patterns += [HOME + "/Library/LaunchAgents/*.plist", "/Library/LaunchAgents/*.plist", "/Library/LaunchDaemons/*.plist"]
     else:
         patterns += ["/etc/systemd/system/*.service", "/etc/systemd/system/*.timer"]

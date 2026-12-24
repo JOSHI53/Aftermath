@@ -15,6 +15,7 @@ install happened deep inside a script.
 import json
 import os
 import re
+import stat
 
 from . import paths
 from .paths import DATA_HOME, HOME, MAC
@@ -80,10 +81,13 @@ def _env_dir(var, default):
 def _unique_dirs(candidates):
     """Existing folders, without two names for the same place."""
     out, seen = [], set()
-    for path in candidates:
-        real = os.path.realpath(path)
-        if real not in seen and os.path.isdir(real):
-            seen.add(real)
+    for path in dict.fromkeys(candidates):
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) not in seen:
+            seen.add((info.st_dev, info.st_ino))
             out.append(path)
     return out
 
@@ -130,7 +134,21 @@ class Kind:
 # --------------------------------------------------------------------------
 
 
+_prefixes = []
+
+
+def forget():
+    """Look again at what is only looked up once. A hook lives for a moment, so it never has to."""
+    del _prefixes[:]
+
+
 def brew_prefixes():
+    if not _prefixes:
+        _prefixes.append(_find_brew())
+    return _prefixes[0]
+
+
+def _find_brew():
     found = []
     for prefix in (os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew",
                    os.path.join(HOME, ".linuxbrew")):
@@ -374,7 +392,7 @@ class Pip(Kind):
 
     def roots(self):
         folders = []
-        for prefix in _python_prefixes():
+        for prefix in dict.fromkeys(_python_prefixes()):
             for lib in ("lib", "lib64"):
                 folders += paths.spread(prefix + "/%s/python3*/site-packages" % lib)
                 # On Debian, /usr/lib/python3/dist-packages belongs to apt.

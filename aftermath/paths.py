@@ -90,13 +90,14 @@ def spread(pattern):
     found = [pattern[:base]]
     for part in pattern[base + 1:].split("/"):
         if "*" in part:
-            found = ["%s/%s" % (f, n) for f in found for n in _names(f or "/") if like(n, part) and (part[0] == "." or n[0] != ".")]
+            found = ["%s/%s" % (f, n) for f in found for n in names(f or "/") if like(n, part) and (part[0] == "." or n[0] != ".")]
         else:
             found = [f for f in ("%s/%s" % (f, part) for f in found) if os.path.lexists(f)]
     return found
 
 
-def _names(folder):
+def names(folder):
+    """What is in a folder. Empty when it can't be read."""
     try:
         return os.listdir(folder)
     except OSError:
