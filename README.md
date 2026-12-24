@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.png" width="88" alt="">
+![](assets/icon.svg)
 
 # Aftermath
 
@@ -10,7 +10,7 @@
 ![macOS and Linux](https://img.shields.io/badge/runs_on-macOS_and_Linux-1b1d26)
 [![MIT license](https://img.shields.io/badge/license-MIT-1b1d26)](LICENSE)
 
-<img src="assets/demo.gif" width="827" alt="Claude sets up a project. Aftermath lists six changes outside the repo, shows every step of the undo, and puts it all back.">
+![Claude sets up a project. Aftermath lists six changes outside the repo, shows every step of the undo, and puts it all back.](assets/demo.gif)
 
 </div>
 
@@ -65,23 +65,27 @@ still there, before you install anything:
 uvx --from git+https://github.com/JOSHI53/Aftermath aftermath receipt
 ```
 
-<img align="right" src="assets/receipt.png" width="290" alt="A till receipt: 13 sessions, 345 commands, 5 Docker images, 16 apt packages, 1.4 GB in total. No refunds on 11 pushes.">
+<div align="center">
 
-This is the receipt from the machine Aftermath was written on.
+![A till receipt: 13 sessions, 345 commands, 5 Docker images, 16 apt packages, 1.4 GB in total. No refunds on 11 pushes.](assets/receipt.svg)
 
-It has counts and sizes, and never the name of a package, file or project, so it gives
-nothing away when you post it. To see the names yourself, run `aftermath scan`.
+</div>
 
-Without [uv](https://docs.astral.sh/uv/):
+That one is from the machine Aftermath was written on. A receipt has counts and sizes, and
+never the name of a package, file or project, so it gives nothing away when you post it. To
+see the names yourself, run `aftermath scan`. Both only look, and change nothing.
+
+<details>
+<summary>Without uv</summary>
+
+<br>
 
 ```
 git clone https://github.com/JOSHI53/Aftermath
 Aftermath/scripts/aftermath receipt
 ```
 
-Both only look. They don't change anything.
-
-<br clear="right">
+</details>
 
 ## What it notices
 
@@ -101,8 +105,9 @@ command, so it also catches an install buried inside `./setup.sh`.
 
 ## An undo you can trust
 
-- **You see every step first.** Nothing runs until you have approved the exact steps, and
-  only those steps run. If one would now go differently, it is skipped.
+- **You see every step first**, such as `brew uninstall jq`. Nothing runs until you have
+  approved the exact steps, and only those run. If one would now go differently, it is
+  skipped.
 - **What you had stays.** If you already had `jq`, Claude's `brew install jq` changed
   nothing, so there is nothing to undo.
 - **What something else needs stays.** You get the reason instead.

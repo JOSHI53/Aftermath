@@ -48,6 +48,7 @@ const CHANGERS = /^(Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|mcp__.+)$/
 
 let report: Report | undefined
 let asking: Plan[] | undefined
+let isDirect = false // the question came from a command, so there is no list to go back to
 let busy = ''
 let note = ''
 let isOpen = false
@@ -80,9 +81,10 @@ export const register: Register = on => {
     return (await open($)) ? {} : { text: await print($, ['report', ...(await scope($))]) }
   })
 
+  // Esc answers a question with no, as Cancel does.
   on('ui.close', { id: PANE }, async ($, e, next) => {
+    if (back($) && e.origin.kind !== 'unload') return { value: undefined }
     isOpen = false
-    asking = undefined
     return next(e)
   })
 
@@ -111,10 +113,6 @@ export const register: Register = on => {
     const undoable = items.filter(i => i.section === 'undo')
     const manual = items.filter(i => i.section === 'manual')
     const permanent = items.filter(i => i.section === 'permanent')
-    const back = () => {
-      asking = undefined
-      draw($)
-    }
 
     if (busy) {
       return (
@@ -145,7 +143,7 @@ export const register: Register = on => {
               {ready.length > 0 && (
                 <Button key="yes" label="Undo" variant="primary" hotkey="y" autoFocus onPress={() => press($, plans)} />
               )}
-              <Button key="no" label="Cancel" hotkey="n" onPress={back} />
+              <Button key="no" label="Cancel" hotkey="n" onPress={() => cancel($)} />
               {only && <Button key="keep" label="Keep it" hotkey="k" onPress={() => keep($, only)} />}
             </Box>
           </Box>
@@ -270,6 +268,7 @@ async function question($: EngineInterface, wanted: string[]): Promise<{ text?: 
     if (error) return { text: error }
     if (!plans.some(p => p.possible)) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
     asking = plans
+    isDirect = true
   }
   if (await open($)) return {}
   asking = undefined
@@ -278,7 +277,7 @@ async function question($: EngineInterface, wanted: string[]): Promise<{ text?: 
 /** Show the pane. False where nothing can draw one. */
 async function open($: EngineInterface): Promise<boolean> {
   note = ''
-  const { isPlaced } = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 20, columns: 72 })
+  const { isPlaced } = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, closeOnEscape: true, rows: 20, columns: 72 })
   if (isPlaced) {
     isOpen = true
     await refresh($)
@@ -335,10 +334,25 @@ async function undo($: EngineInterface, plans: Plan[]): Promise<Outcome> {
 
 // -- presses ----------------------------------------------------------------
 
+/** Take the question back. True where it was asked from the list, which is then shown again. */
+function back($: EngineInterface): boolean {
+  const hasList = asking !== undefined && !isDirect
+  asking = undefined
+  if (hasList) draw($)
+  return hasList
+}
+
+async function cancel($: EngineInterface): Promise<void> {
+  if (back($)) return
+  isOpen = false
+  await $.ui.close({ id: PANE })
+}
+
 async function consider($: EngineInterface, ids: string[]): Promise<void> {
   const { plans, error } = await plan($, ids)
   note = error ?? ''
   asking = plans.length ? plans : undefined
+  isDirect = false
   if (error) return refresh($)
   draw($)
 }
@@ -350,6 +364,7 @@ async function press($: EngineInterface, plans: Plan[]): Promise<void> {
   const outcome = await undo($, plans)
   busy = ''
   note = tell(outcome, bytes((report?.items ?? []).reduce((sum, i) => sum + (outcome.done?.some(d => d.id === i.id) ? (i.size ?? 0) : 0), 0)))
+  if (!isOpen) $.ui.toast(note)
   await refresh($)
 }
 

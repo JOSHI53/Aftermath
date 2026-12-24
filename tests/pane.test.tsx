@@ -122,6 +122,27 @@ test('cancel changes nothing', async ($, on) => {
   await ui.unmount()
 })
 
+test('cancel closes a question that came from a command', async ($, on) => {
+  let closed = 0
+  on('ui.close', () => {
+    closed += 1
+    return { value: undefined }
+  })
+  const ran = machine(on, [COWSAY, SERVER])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath', 'undo cowsay'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'no' })
+  expect(closed).toBe(1)
+  await $.command.run(typed('aftermath'))
+  await ui.press({ key: 'undo-1' })
+  await ui.press({ key: 'no' })
+  expect(closed).toBe(1)
+  expect(await ui.find({ key: 'undo-1' })).toBeDefined()
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
+  await ui.unmount()
+})
+
 test('only an undo that was approved carries the approval', async ($, on) => {
   const ran = machine(on, [COWSAY, SERVER], { earlier: 3 })
   await $.session.start(start)
