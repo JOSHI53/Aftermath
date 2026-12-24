@@ -5,6 +5,7 @@ it is imported. Nothing here touches the real home folder or real packages.
 """
 
 import atexit
+import faulthandler
 import json
 import os
 import shutil
@@ -17,6 +18,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="aftermath-test-"))
 atexit.register(shutil.rmtree, BASE, ignore_errors=True)
+if os.environ.get("CI"):
+    faulthandler.dump_traceback_later(240, exit=True)  # say where it is stuck, rather than wait out the job
 
 HOME, BIN, STATE = BASE + "/home", BASE + "/bin", BASE + "/state"
 BREW, NPM = BASE + "/brew", BASE + "/npm"

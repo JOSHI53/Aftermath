@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Unit tests
-        run: python3 -m unittest
+        run: python3 -m unittest -v
 
       # Installs real things with Homebrew, npm, Docker and the rest, undoes them,
       # and checks that each manager lists exactly what it did before.

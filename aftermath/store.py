@@ -11,30 +11,30 @@ import time
 
 from . import paths
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS state (
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE state (
   kind TEXT, root TEXT, stamp TEXT, items TEXT, PRIMARY KEY (kind, root)
 );
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE sessions (
   id TEXT PRIMARY KEY, project TEXT, started REAL, ended REAL, notified INTEGER DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS calls (
+CREATE TABLE calls (
   id INTEGER PRIMARY KEY, session TEXT, tool_use_id TEXT, agent TEXT, tool TEXT, command TEXT, cwd TEXT,
   background INTEGER DEFAULT 0, started REAL, ended REAL, expires REAL, status TEXT DEFAULT 'running', before TEXT, prompt TEXT
 );
-CREATE INDEX IF NOT EXISTS calls_open ON calls (status) WHERE status = 'running';
-CREATE INDEX IF NOT EXISTS calls_tool ON calls (tool_use_id);
-CREATE TABLE IF NOT EXISTS changes (
+CREATE INDEX calls_open ON calls (status) WHERE status = 'running';
+CREATE INDEX calls_tool ON calls (tool_use_id);
+CREATE TABLE changes (
   id INTEGER PRIMARY KEY, session TEXT, call INTEGER, kind TEXT, root TEXT, name TEXT, action TEXT,
   before TEXT, after TEXT, certain INTEGER DEFAULT 1, dependency INTEGER DEFAULT 0, note TEXT,
   created REAL, updated REAL, status TEXT DEFAULT 'open', extra TEXT
 );
-CREATE INDEX IF NOT EXISTS changes_open ON changes (session, status);
-CREATE UNIQUE INDEX IF NOT EXISTS changes_one ON changes (session, kind, root, name) WHERE status = 'open';
-CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, session TEXT, changes TEXT, steps TEXT, expires REAL);
+CREATE INDEX changes_open ON changes (session, status);
+CREATE UNIQUE INDEX changes_one ON changes (session, kind, root, name) WHERE status = 'open';
+CREATE TABLE tickets (id INTEGER PRIMARY KEY, session TEXT, changes TEXT, steps TEXT, expires REAL)
 """
 
 
@@ -66,14 +66,28 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=OFF")  # losing the last row on power loss is fine
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            self.db.executescript(_SCHEMA)
-            self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
+        if self._version() < SCHEMA_VERSION:
+            self._prepare()
             for suffix in ("", "-wal", "-shm"):
                 try:
                     os.chmod(path + suffix, 0o600)
                 except OSError:
                     pass
+
+    def _version(self):
+        return self.db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _prepare(self):
+        """Create the tables. What an older version left is kept, out of the way."""
+        with self:
+            version = self._version()
+            if version >= SCHEMA_VERSION:
+                return  # another session's hook got here first
+            for kind, name in self.db.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type='table'").fetchall():
+                self.db.execute('ALTER TABLE "%s" RENAME TO "v%d_%s"' % (name, version, name) if kind == "table" else 'DROP %s "%s"' % (kind, name))
+            for statement in _SCHEMA.split(";"):
+                self.db.execute(statement)
+            self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
 
     def __enter__(self):
         self.db.execute("BEGIN IMMEDIATE")

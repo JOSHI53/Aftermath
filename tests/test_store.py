@@ -5,7 +5,7 @@ import stat
 import threading
 import time
 
-from .support import STATE, Case
+from .support import ROOT, STATE, Case
 
 from aftermath import paths
 from aftermath.store import Store
@@ -86,6 +86,34 @@ class Ledger(Case):
         for thread in threads:
             thread.join()
         self.assertEqual(len(self.store.changes()), 120)
+
+    def test_what_an_older_version_left_is_kept_out_of_the_way(self):
+        import sqlite3
+
+        path = STATE + "/older/ledger.db"
+        paths.make_private(os.path.dirname(path))
+        old = sqlite3.connect(path)
+        old.executescript("CREATE TABLE changes (id INTEGER PRIMARY KEY, what TEXT); CREATE INDEX changes_open ON changes (what);"
+                          "CREATE TABLE notes (text TEXT); INSERT INTO changes VALUES (7, 'mine'); PRAGMA user_version=1;")
+        old.close()
+        store = Store(path)
+        with store:
+            store.record("s", None, "npm", "/lib", "cowsay", "added")
+        self.assertEqual([c.name for c in store.changes("s")], ["cowsay"])
+        self.assertEqual([tuple(r) for r in store.db.execute("SELECT * FROM v1_changes")], [(7, "mine")])
+        self.assertEqual([c.name for c in Store(path).changes("s")], ["cowsay"], "and only once")
+
+    def test_two_sessions_starting_at_once(self):
+        import subprocess, sys
+
+        code = "import sys; sys.path.insert(0, %r)\nfrom aftermath.store import Store\ns = Store()\nwith s: s.touch_session(sys.argv[1], None)" % ROOT
+        for round_ in range(3):
+            for name in os.listdir(paths.STATE_DIR) if os.path.isdir(paths.STATE_DIR) else ():
+                if name.startswith("ledger"):
+                    os.remove(os.path.join(paths.STATE_DIR, name))
+            running = [subprocess.Popen([sys.executable, "-c", code, "s%d" % i], stderr=subprocess.PIPE) for i in range(8)]
+            self.assertEqual([p.communicate()[1].decode() for p in running], [""] * 8)
+            self.assertEqual(Store().db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 8)
 
     def test_only_the_user_can_read_it(self):
         self.assertEqual(stat.S_IMODE(os.stat(STATE).st_mode), 0o700)
