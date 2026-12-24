@@ -70,14 +70,13 @@ class Tracker:
 
     def _compare(self, kind, root, old, new):
         out = []
-        for name in new:
+        for name in sorted(new):
             if name not in old:
                 out.append(Finding(kind.name, root, name, "added", None, {"version": new[name]}))
             elif old[name] != new[name] and kind.upgrades and old[name] and new[name]:
                 out.append(Finding(kind.name, root, name, "changed", {"version": old[name]}, {"version": new[name]}))
-        for name in old:
-            if name not in new:
-                out.append(Finding(kind.name, root, name, "removed", {"version": old[name]}, None))
+        for name in sorted(set(old) - set(new)):
+            out.append(Finding(kind.name, root, name, "removed", {"version": old[name]}, None))
         for finding in out:
             if finding.action == "added":
                 finding.dependency = kind.is_dependency(root, finding.name, finding.after["version"])
@@ -104,7 +103,7 @@ class Tracker:
             if meta:
                 new[path] = dict(meta, quick=mark)
         if stamps is not None:
-            for path in set(old) | set(new):
+            for path in sorted(set(old) | set(new)):
                 before, after = old.get(path), new.get(path)
                 if not files.same(before, after):
                     out.append(Finding("file", "", path, _action(before, after), before, after))
@@ -126,7 +125,7 @@ class Tracker:
         out = []
         for kind, items in current.items():
             old = (known or {}).get(kind) or {}
-            for identifier, info in items.items():
+            for identifier, info in sorted(items.items(), key=lambda item: item[1].get("name") or ""):
                 if identifier in old:
                     continue
                 # Without an earlier look, trust only objects that carry a date.
@@ -175,6 +174,7 @@ class Tracker:
         mentions = {}
         for call in candidates:
             mentions[call["id"]] = {(m.kind, m.name) for m in shell.packages(call["command"] or "")}
+        explained = []
         for finding in found:
             if paths.ignored(finding.kind, finding.label) or finding.path and paths.ignored(finding.kind, finding.path):
                 continue
@@ -194,6 +194,9 @@ class Tracker:
                 finding.dependency = named
             elif finding.dependency and {(finding.kind, finding.name), (finding.kind, finding.label)} & mentions[call["id"]]:
                 finding.dependency = False  # asked for by name, whatever the manager says
+            explained.append((finding, call, score))
+        explained.sort(key=lambda e: bool(e[0].dependency))  # what was asked for, then what came along with it
+        for finding, call, score in explained:
             self.store.record(call["session"], call["id"], finding.kind, finding.root, finding.name, finding.action,
                               finding.before, finding.after, certain=score >= 2, dependency=finding.dependency, note=finding.note)
 

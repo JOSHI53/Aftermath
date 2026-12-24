@@ -37,7 +37,7 @@ CASES = [
     ("uv tool", "uv", "uv tool install pycowsay", ["uv tool pycowsay"], ["uv tool list"]),
     ("gem", "gem", "gem install --no-document lolcat", ["gem lolcat"], ["gem list --local"]),
     ("go", "go", "go install github.com/rakyll/hey@v0.1.4", ["go install hey"], ["ls -A \"$(go env GOPATH)/bin\" 2>/dev/null; true"]),
-    ("apt", "apt-get admin", "%(sudo)sapt-get install -y toilet", ["apt toilet"], ["dpkg-query -W -f '${Package} ${Status}\\n' | grep -v deinstall"]),
+    ("apt", "apt-get admin", "%(sudo)sapt-get update -qq && %(sudo)sapt-get install -y toilet", ["apt toilet"], ["dpkg-query -W -f '${Package} ${Status}\\n' | grep -v deinstall"]),
     ("dnf", "dnf admin", "%(sudo)sdnf install -y cowsay", ["dnf cowsay"], ["rpm -qa | sort"]),
     ("pacman", "pacman admin", "%(sudo)spacman -S --noconfirm cowsay", ["pacman cowsay"], ["pacman -Q"]),
     ("Docker", "docker linux", "docker volume create aftermath-data && docker run -d --name aftermath-web -v aftermath-data:/data alpine:3.20 sleep 600",
@@ -137,6 +137,7 @@ def main(wanted):
     work = tempfile.mkdtemp(prefix="aftermath-real-")
     os.environ["AFTERMATH_HOME"] = work + "/state"
     os.environ.update(PIP_BREAK_SYSTEM_PACKAGES="1", PIP_ROOT_USER_ACTION="ignore", HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_ENV_HINTS="1", NO_COLOR="1")
+    os.environ["PATH"] += ":/home/linuxbrew/.linuxbrew/bin"  # GitHub's Linux machines have Homebrew, but not on PATH
     for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
         os.environ.pop(name, None)
     with open(work + "/setup.sh", "w") as handle:

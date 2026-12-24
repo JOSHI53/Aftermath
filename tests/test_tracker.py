@@ -5,13 +5,25 @@ import os
 import shutil
 import sys
 
-from .support import BREW, HOME, NPM, PROJECT, Case, Session, read, write
+from .support import BREW, HOME, NPM, PROJECT, Case, Session, read, reset, write
 
 
 class Installing(Case):
     def test_a_package_and_its_dependencies(self):
         s = Session()
-        self.assertEqual(sorted(s.run("brew install jq")), ["added brew jq", "added brew oniguruma (dependency)"])
+        self.assertEqual(s.run("brew install jq"), ["added brew jq", "added brew oniguruma (dependency)"])
+
+    def test_numbered_the_same_on_every_disk(self):
+        """Listing a folder gives a different order on each file system."""
+        from unittest import mock
+        from aftermath import collect
+
+        for turn in (sorted, lambda names: sorted(names, reverse=True)):
+            reset()
+            s, listed = Session(), collect._dirs
+            with mock.patch.object(collect, "_dirs", lambda path: turn(listed(path))):
+                self.assertEqual(s.run("brew install tree postgresql@17"),
+                                 ["added brew postgresql@17", "added brew tree", "added brew icu4c (dependency)", "added brew openssl@3 (dependency)"])
 
     def test_what_was_there_before_is_not_reported(self):
         Session("earlier").run("brew install jq")

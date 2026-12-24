@@ -387,8 +387,8 @@ class ToldApart(Case):
 
         kind = collect.BY_NAME["brew"]
         with mock.patch.object(type(kind), "is_dependency", lambda self, root, name, version="": name == "jq-fonts"):
-            self.assertEqual(sorted(s.run("brew install jq && mkdir -p %s/Cellar/jq-fonts/1.0" % BREW)),
-                             ["added brew jq", "added brew jq-fonts (dependency)", "added brew oniguruma"])
+            self.assertEqual(s.run("brew install jq && mkdir -p %s/Cellar/jq-fonts/1.0" % BREW),
+                             ["added brew jq", "added brew oniguruma", "added brew jq-fonts (dependency)"])
 
 
 class FindingTools(Case):
