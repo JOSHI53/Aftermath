@@ -187,6 +187,7 @@ class Files(Case):
         self.assertEqual(s.run("echo x > ~/.local/bin/tool && chmod +x ~/.local/bin/tool"), ["added program tool"])
 
     def test_a_folder_left_by_an_installer(self):
+        os.makedirs(HOME + "/Library")  # every Mac has one, and Apple's Python would make it in the middle of this test
         s = Session()
         self.assertEqual(s.run("%s -c 'import os; os.makedirs(os.path.expanduser(\"~/.sometool/bin\"))'" % sys.executable), ["added home .sometool"])
 

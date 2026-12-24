@@ -256,25 +256,29 @@ def run_command(argv):
 
     # One word with spaces is a shell line: aftermath run "curl -fsSL x | sh"
     line = argv[0] if len(argv) == 1 else " ".join(shlex.quote(a) for a in argv)
-    session, cwd = "run-%x" % int(time.time() * 1000), os.getcwd()
+    began, cwd, claude = time.time(), os.getcwd(), os.environ.get("CLAUDE_CODE_SESSION_ID")
+    identifier = "run-%x" % int(began * 1000)
+    session = claude or identifier  # inside Claude Code it belongs to that session, so that /aftermath lists it too
     store = Store()
     tracker = Tracker(store)
     with store:
-        tracker.begin(session, session, "Bash", line, cwd, paths.project_root(cwd), timeout=86400)
+        call = tracker.begin(session, identifier, "Bash", line, cwd, paths.project_root(cwd), timeout=86400)
     shell = os.environ.get("SHELL") or "/bin/sh"
     if os.path.basename(shell) not in ("sh", "bash", "zsh", "dash", "ksh"):
         shell = "/bin/sh"
     try:
-        code = subprocess.call([shell, "-c", line], env=dict(os.environ, AFTERMATH_RUN=session))
+        code = subprocess.call([shell, "-c", line], env=dict(os.environ, **({} if claude else {"AFTERMATH_RUN": session})))
     except KeyboardInterrupt:
         code = 130
     with store:
-        tracker.finish(session, line, failed=code != 0)
+        tracker.finish(identifier, line, failed=code != 0)
     hooks.note_processes(store, session)
-    items = report.gather(store, session)
+    items = [i for i in report.gather(store, session)
+             if i.change.call == call or i.change.kind == "process" and i.change.after["started"] > began - 1]
     out = sys.stderr
     print("", file=out)
-    print(report.render(items, "what that command changed", report.use_color(out), undo_hint="aftermath undo last"), file=out)
+    print(report.render(items, "what that command changed", report.use_color(out),
+                        undo_hint=_undo_hint() if claude else "aftermath undo last"), file=out)
     return code
 
 

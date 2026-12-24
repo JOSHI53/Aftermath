@@ -8,7 +8,7 @@ import select
 import subprocess
 import time
 
-from .support import LAUNCH, NPM, STATE, Case, Session, tools_run, write
+from .support import LAUNCH, NPM, PROJECT, STATE, Case, Session, tools_run, write
 
 
 class Reporting(Case):
@@ -154,6 +154,23 @@ class Others(Case):
         self.assertIn("aftermath undo last", self.cli("run", "npm i -g cowsay; echo x > ~/new.txt")[2])
         self.assertIn("Undone: 2.", self.cli("undo", "last", "--yes")[1])
         self.assertEqual(os.listdir(NPM + "/lib/node_modules"), ["chalk"])
+
+    def test_running_inside_claude(self):
+        """There it belongs to the session, so that one list has everything."""
+        Session("s9").run("npm i -g chalk")
+        err = self.cli("run", "npm i -g cowsay", CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="s9")[2]
+        self.assertIn("cowsay", err)
+        self.assertNotIn("chalk", err)
+        self.assertIn("/aftermath:undo", err)
+        out = self.cli("report", CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="s9")[1]
+        self.assertRegex(out, r"(?s)this session.*chalk.*cowsay")
+
+    def test_what_may_be_yours_after_a_run(self):
+        write("~/.zshrc", "one\n")
+        write(PROJECT + "/setup.sh", "echo two >> ~/.zshrc\n")
+        self.cli("run", "sh setup.sh")
+        self.assertIn("may be yours (only its timing ties it to that command)", self.cli("undo", "last", "--plan")[1])
+        self.assertIn("only the timing ties these to that command", self.cli("undo", "all", "--plan")[2])
 
     def test_running_a_command_word_by_word(self):
         self.cli("run", "--", "npm", "i", "-g", "a b")

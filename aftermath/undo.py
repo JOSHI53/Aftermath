@@ -154,6 +154,10 @@ def status(change, look=None):
 # --------------------------------------------------------------------------
 
 
+def _culprit(change):
+    return "that command" if change.session.startswith("run-") else "Claude"
+
+
 def is_unsure(change):
     """Only the timing ties it to Claude, so `all` leaves it for you to pick out.
 
@@ -170,7 +174,7 @@ def plan(change, siblings=(), look=None, quick=False, going=()):
     """Build a Plan. `siblings` are other open changes, used to find dependencies."""
     result = _plan(change, siblings, look, quick, going)
     if result.possible and is_unsure(change):
-        result.warning = " and ".join(["may be yours (only its timing ties it to Claude)"] + ([result.warning] if result.warning else []))
+        result.warning = " and ".join(["may be yours (only its timing ties it to %s)" % _culprit(change)] + ([result.warning] if result.warning else []))
     return result
 
 
@@ -226,7 +230,7 @@ def plan_all(store, chosen, aside=(), look=None):
             plans += refused
             break
         waiting = [r.change for r in refused]
-    return plans + [Plan(c).refuse("only its timing ties it to Claude", "If it isn't yours: aftermath undo %d" % c.id) for c in aside]
+    return plans + [Plan(c).refuse("only its timing ties it to " + _culprit(c), "If it isn't yours: aftermath undo %d" % c.id) for c in aside]
 
 
 def limit_to(plans, approved):
@@ -774,8 +778,8 @@ def choose(store, words, session=None, aside=None):
                 if not every:
                     raise UndoFailed("there is nothing to undo here")
                 if not found:
-                    raise UndoFailed("only the timing ties these to Claude, so undo by number what isn't yours: %s"
-                                     % ", ".join("#%d %s" % (c.id, describe(c)) for c in unsure))
+                    raise UndoFailed("only the timing ties these to %s, so undo by number what isn't yours: %s"
+                                     % (_culprit(unsure[0]), ", ".join("#%d %s" % (c.id, describe(c)) for c in unsure)))
                 if aside is not None:
                     aside += unsure
             elif part == "last":
