@@ -19,6 +19,7 @@ _APPS = (r"^(?:firefox|(?:google-)?chrome|chromium|brave|msedge|microsoft-edge|o
          r"code|code-insiders|codium|cursor|windsurf|zed|zeditor|sublime_text|idea|pycharm|webstorm|goland|clion|rider|phpstorm|rubymine|"
          r"nautilus|dolphin|thunar|nemo|gnome-terminal-server|konsole|alacritty|kitty|wezterm|ghostty|slack|discord|spotify)"
          r"(?:-(?:stable|beta|dev|nightly|esr|bin|browser|gui))*(?:\.appimage)?$")
+_MAC_APPS = re.compile(r"(?:/System|/Users/[^/]+)?/Applications/")  # any app will do there: `ps` cuts "Visual Studio Code" short
 _AUTOMATED = ("--headless", "-headless", "--remote-debugging-p", "--enable-automation", "--marionette")
 
 # What a container runs in. The container has a line of its own, and stopping
@@ -124,7 +125,7 @@ def _run(argv, timeout=4):
 
 
 def _mac():
-    table = {}
+    table, hidden = {}, set()
     columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "command="]
     for pid, ppid, start, command in _parse_ps(_run(["ps", "-axww"] + columns)):
         try:
@@ -133,9 +134,45 @@ def _mac():
             started = 0.0
         table[pid] = Process(pid, ppid, start, started, command.split(" "))
     for pid, _, start, line in _parse_ps(_run(["ps", "-axwwE"] + columns)):
-        if pid in table and table[pid].start == start and ("CLAUDE" in line or "AFTERMATH_RUN=" in line):
-            table[pid].session, table[pid].marked = _marks(line.split(" "))
+        if pid not in table or table[pid].start != start:
+            continue
+        command = table[pid].command
+        environ = line[len(command):] if line.startswith(command) else line
+        if not environ.strip():
+            hidden.add(pid)
+        elif "CLAUDE" in environ or "AFTERMATH_RUN=" in environ:
+            table[pid].session, table[pid].marked = _marks(environ.split(" "))
+    _fill_in(table, hidden)
     return table
+
+
+def _fill_in(table, hidden):
+    """Give processes the marks that macOS keeps to itself.
+
+    Unless its protection is off, macOS shows nobody the environment of its own
+    programs, and every shell is one of those. In `npm run dev` there can be an
+    `sh` between npm and the server, which made the server look like a second
+    one. Marks are inherited, so the processes around it tell what they were.
+    """
+    for process in list(table.values()):
+        above = table.get(process.ppid)
+        # Up only through shells that run a command: past them comes whoever set the marks, or a person's terminal.
+        while process.marked and above is not None and above.pid in hidden and not above.marked and _runs_a_command(above):
+            above.session, above.marked = process.session, True
+            above = table.get(above.ppid)
+    for pid in hidden:
+        chain, process = [], table[pid]
+        while process is not None and process.pid in hidden and not process.marked and process not in chain:
+            chain.append(process)
+            process = table.get(process.ppid)
+        if process is not None and process.marked:
+            for below in chain:
+                below.session, below.marked = process.session, True
+
+
+def _runs_a_command(process):
+    """Whether this is a shell with something to run, like `sh -c vite`, and not one that a person types in."""
+    return process.program in _SHELLS and any(not a.startswith("-") for a in process.argv[1:] if a)
 
 
 def table():
@@ -297,7 +334,10 @@ def tree(processes, root):
 
 
 def _is_app(process):
-    return bool(re.match(_APPS, process.program, re.I)) and not any(a.startswith(_AUTOMATED) for a in process.argv[1:])
+    # Up to the first .app, because Xcode has a Python.app further down that runs people's servers.
+    folder, _, inside = process.command.partition(".app/")
+    named = re.match(_APPS, process.program, re.I) or inside.startswith("Contents/MacOS/") and _MAC_APPS.match(folder)
+    return bool(named) and not any(a.startswith(_AUTOMATED) for a in process.argv[1:])
 
 
 def _is_orphan(process, processes):

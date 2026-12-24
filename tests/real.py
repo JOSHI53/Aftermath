@@ -59,6 +59,7 @@ CASES = [
     ("cron job", "crontab", "(crontab -l 2>/dev/null; echo '0 9 * * 1 true # aftermath-test') | crontab -", ["cron job 0 9 * * 1 true # aftermath-test"], ["crontab -l 2>/dev/null; true"]),
     ("server left running, node", "node", "nohup node -e 'require(\"http\").createServer().listen(%(port)d)' >/dev/null 2>&1 &",
      ["process node -e"], ["node -e 'require(\"net\").connect(%(port)d,\"127.0.0.1\").on(\"connect\",()=>{console.log(\"up\");process.exit()}).on(\"error\",()=>console.log(\"down\"))'"]),
+    ("server left running, npm run dev", "npm", "(cd %(work)s/app && nohup npm run dev) >/dev/null 2>&1 &", ["process node server.js"], [CONNECT]),
     ("server left running, python", "", "nohup python3 -m http.server %(port)d --bind 127.0.0.1 >/dev/null 2>&1 &",
      ["process python -m http.server" if MAC else "process python3 -m http.server"], [CONNECT]),
     ("server left running, Apple's python", "mac", "nohup /usr/bin/python3 -m http.server %(port)d --bind 127.0.0.1 >/dev/null 2>&1 &",
@@ -179,6 +180,11 @@ def main(wanted):
         os.environ.pop(name, None)
     with open(work + "/setup.sh", "w") as handle:
         handle.write("npm install -g is-odd >/dev/null 2>&1\n")
+    os.makedirs(work + "/app")
+    with open(work + "/app/package.json", "w") as handle:
+        handle.write('{"scripts": {"dev": "echo starting && node server.js"}}\n')  # with one command alone, the shell would make way for it
+    with open(work + "/app/server.js", "w") as handle:
+        handle.write('require("http").createServer().listen(%d, "127.0.0.1")\n' % PORT)
     with open(work + "/dev.aftermath.test.plist", "w") as handle:
         handle.write(_PLIST)
     os.makedirs(HOME + "/aftermath-old/a", exist_ok=True)

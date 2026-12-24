@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+Two fixes for the Mac:
+
+- A server that a script started could be listed twice.
+- VS Code, Chrome and other apps with a space in their name could be listed as left
+  running after Claude opened them.
+
 ## 0.2.0
 
 First public version.

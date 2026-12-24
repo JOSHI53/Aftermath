@@ -51,6 +51,12 @@ class Leftovers(Case):
         self.assertEqual((found[0].root.pid, found[0].ports, len(found[0].members)), (process.pid, [int(port)], 2))
         self.assertTrue(found[0].describe()["command"].startswith("python"), found[0].describe())
 
+    def test_a_shell_in_the_middle_of_the_tree(self):
+        # What `npm run dev` looks like: npm, then a shell, then the server.
+        process, port = self.start("import subprocess,sys; subprocess.run(['sh', '-c', '\"$0\" -c \"$1\"; true', sys.executable, %r])" % SERVER)
+        found = self.find()
+        self.assertEqual([(f.root.pid, f.ports, len(f.members)) for f in found], [(process.pid, [int(port)], 3)])
+
     def test_other_processes_are_never_listed(self):
         plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={"PATH": os.environ["PATH"]})
         self.addCleanup(plain.wait)
@@ -145,6 +151,17 @@ class MadeUp(Case):
         table = self.table((1, 0, "init", ""), *[(100 + i, 1, c, "a") for i, c in enumerate(opened + driven)])
         self.assertEqual(self.roots(table), driven)
 
+    def test_apps_on_a_mac_stay_open(self):
+        # `code .` hands its whole environment to the app it opens.
+        opened = ["/Applications/Visual Studio Code.app/Contents/MacOS/Electron .", "/Applications/Cursor.app/Contents/MacOS/Cursor", "/Users/me/Applications/IntelliJ IDEA.app/Contents/MacOS/idea",
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"]
+        others = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new", "/Applications/Postgres.app/Contents/Versions/18/bin/postgres -D data",
+                  "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server",
+                  "/opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python -m http.server",
+                  "/Users/me/shop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron ."]
+        table = self.table((1, 0, "/sbin/launchd", ""), *[(100 + i, 1, c, "a") for i, c in enumerate(opened + others)])
+        self.assertEqual(self.roots(table), others)
+
     def test_a_container_is_not_listed_twice(self):
         table = self.table((1, 0, "init", ""), (60, 1, "dockerd", "a"), (61, 60, "containerd --config x", "a"), (62, 1, "/usr/bin/containerd-shim-runc-v2 -id 1", "a"),
                            (63, 62, "postgres", ""), (64, 1, "/usr/bin/conmon -c 1", "a"))
@@ -190,22 +207,80 @@ class MadeUp(Case):
 class LeftoversTheMacWay(Leftovers):
     """The same again through `ps` and `lsof`, so that a Mac's code is tried on every machine."""
 
+    hidden = ()  # programs that don't show their environment
+
     def setUp(self):
         super().setUp()
         real, starts = procs._run, {}
 
         def run(argv, **more):
             lines = real([a.replace("-axwwE", "axwwe") for a in argv], **more).splitlines()  # what Linux calls it
+            bare = {}
+            if self.hidden and "-axwwE" in argv:
+                bare = {str(pid): command for pid, _, _, command in procs._parse_ps(real([a.replace("-axwwE", "-axww") for a in argv]))}
             for index, line in enumerate(lines):
                 match = procs._PS_LINE.match(line)
                 if match:  # on Linux this time can be a second off from one look to the next
                     lines[index] = line.replace(match.group(4), starts.setdefault(match.group(1), match.group(4)), 1)
+                    if os.path.basename(bare.get(match.group(1), "").split(" ")[0]) in self.hidden:
+                        lines[index] = lines[index].replace(match.group(5), bare[match.group(1)])
             return "\n".join(lines)
 
         for name, value in (("LINUX", False), ("MAC", True), ("_run", run)):
             patch = mock.patch.object(procs, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+
+class LeftoversOnAnEverydayMac(LeftoversTheMacWay):
+    """There, macOS keeps the environment of its own programs to itself, and each shell is one. GitHub's Macs have that switched off."""
+
+    hidden = procs._SHELLS
+
+
+class AnEverydayMac(Case):
+    """Whatever macOS keeps to itself, the list has to come out the same."""
+
+    def listed(self, rows, protected):
+        """The (pid, size) of each leftover, for (pid, parent, command, session) rows as `ps` would print them."""
+        def run(argv, **more):
+            lines = []
+            for pid, parent, command, session in rows if argv[0] == "ps" else ():
+                environ = " PATH=/bin" + (" CLAUDECODE=1 CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_SESSION_ID=" + session if session else "")
+                if "-axwwE" not in argv or pid == 1 or protected and command.startswith(("/bin/", "/usr/bin/", "-")):
+                    environ = ""
+                lines.append("%5d %5d S    Mon Dec 22 09:14:03 2025     %s%s" % (pid, parent, command, environ))
+            return "\n".join(lines)
+
+        with mock.patch.object(procs, "_run", run), mock.patch("os.getpid", lambda: 5000), mock.patch.object(procs, "_attach_ports", lambda processes: None):
+            return [(f.root.pid, len(f.members)) for f in procs.leftovers(processes=procs._mac(), busy={"a": None})]
+
+    def check(self, expected, *rows):
+        rows = ((1, 0, "/sbin/launchd", ""),) + rows
+        self.assertEqual(self.listed(rows, protected=False), expected)
+        self.assertEqual(self.listed(rows, protected=True), expected)
+
+    def test_npm_run_dev(self):
+        self.check([(70, 4)], (70, 1, "npm run dev", "a"), (80, 70, "/bin/sh -c vite", "a"), (90, 80, "node /app/node_modules/.bin/vite", "a"), (91, 90, "/app/esbuild --service", "a"))
+
+    def test_in_the_background_of_a_session(self):
+        self.check([(60, 4)], (40, 1, "-zsh", ""), (50, 40, "claude", ""), (60, 50, "/bin/zsh -c npm run dev", "a"), (70, 60, "npm run dev", "a"), (80, 70, "/bin/sh -c vite", "a"),
+                   (90, 80, "node vite", "a"))
+
+    def test_a_loop_that_starts_its_server_again(self):
+        self.check([(60, 2)], (60, 1, "/bin/bash ./keep-running.sh", "a"), (70, 60, "node server.js", "a"))
+
+    def test_the_rest_of_the_pipeline(self):
+        self.check([], (50, 1, "claude", ""), (60, 50, "/bin/zsh -c aftermath undo all | jq", "a"), (5000, 60, "/usr/bin/python3 start.py undo all", "a"), (70, 60, "jq .", "a"))
+
+    def test_a_person_in_a_terminal_is_left_alone(self):
+        # The marks come from `aftermath run` here, and Apple's Python doesn't show that it hasn't got them itself.
+        rows = ((1, 0, "/sbin/launchd", ""), (30, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", ""), (40, 30, "-zsh", ""),
+                (50, 40, "/usr/bin/python3 start.py run ./install.sh", ""), (60, 50, "/bin/sh ./install.sh", "a"), (70, 60, "node server.js", "a"), (80, 40, "node mine.js", ""))
+        for protected in (False, True):
+            self.assertEqual(self.listed(rows, protected), [(60, 2)])
+        typed = ((1, 0, "/sbin/launchd", ""), (40, 1, "-zsh", ""), (70, 40, "node server.js", "a"))
+        self.assertEqual(self.listed(typed, True), [(70, 1)])
 
 
 class ReadingMacOutput(Case):
