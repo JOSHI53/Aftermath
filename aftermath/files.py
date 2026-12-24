@@ -450,7 +450,7 @@ def restore(path, before, step, detail, label, tree=None):
     if step in ("write", "merge"):
         _copy_aside(path, label)
         _write(path, detail, before.get("mode", 0o644))
-        return "restored" if step == "write" else "took out Claude's edit and kept yours"
+        return "restored; nothing else in it had changed" if step == "write" else "took out Claude's edit and kept yours"
     if step == "link":
         if os.path.lexists(path):
             to_trash(path, label)

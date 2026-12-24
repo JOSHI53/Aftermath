@@ -46,6 +46,7 @@ let report: Report | undefined
 let asking: Plan[] | undefined
 let busy = ''
 let note = ''
+let isInteractive = false
 let isOpen = false
 let isWide = false // every session, not only this one
 let isReading = false
@@ -54,7 +55,8 @@ let isStale = false
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (e.isInteractive) {
+    isInteractive = e.isInteractive
+    if (isInteractive) {
       // The hooks read this to point at /aftermath in their messages.
       await $.env.set('AFTERMATH_PANE', '1')
       $.clock.every(20_000, () => (isOpen ? refresh($) : undefined))
@@ -107,7 +109,8 @@ export const register: Register = on => {
     try {
       answer = await $.ui.ask(`${shown.join('\n')}\n\nUndo ${count(ready.length)}?`, { header: 'Aftermath', options: ['Undo', 'Cancel'] })
     } catch {
-      return next(e) // nobody to ask here, or dismissed: the skill's own prompt still stands guard
+      if (isInteractive) return { text: 'Nothing was changed.' } // Esc
+      return next(e) // nobody to ask here: the skill takes over, and its own prompt stands guard
     }
     if (answer !== 'Undo') return { text: 'Nothing was changed.' }
     const outcome = await undo($, plans)

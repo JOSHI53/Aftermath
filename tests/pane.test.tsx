@@ -153,11 +153,14 @@ test('undo by name asks first', async ($, on) => {
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     const question = e.questions[0]?.question ?? ''
     asked.push(question)
-    return { result: { questions: e.questions, answers: { [question]: answer } } }
+    return { result: { questions: e.questions, answers: answer === '' ? {} : { [question]: answer } } }
   })
   await $.session.start(start)
   expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Nothing was changed.' })
   expect(asked[0]).toContain('npm uninstall -g cowsay')
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
+  answer = '' // Esc
+  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Nothing was changed.' })
   expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
   answer = 'Undo'
   expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Undone: cowsay.' })
