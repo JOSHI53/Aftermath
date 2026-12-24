@@ -6,7 +6,7 @@
  * its own that matters: the ledger is on disk. Claude Code before 2.1.287
  * ignores this file, and the hooks and skills work without it.
  */
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 type Item = {
   id: number
@@ -39,6 +39,8 @@ type Outcome = {
 }
 
 const PANE = 'aftermath'
+/** Group names that are too long for the pane's first column. */
+const SHORT: Record<string, string> = { 'Files and settings': 'Files', 'Runs automatically': 'Automatic' }
 /** Tools that can change something outside the repo. */
 const CHANGERS = /^(Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|mcp__.+)$/
 
@@ -46,7 +48,6 @@ let report: Report | undefined
 let asking: Plan[] | undefined
 let busy = ''
 let note = ''
-let isInteractive = false
 let isOpen = false
 let isWide = false // every session, not only this one
 let isReading = false
@@ -55,8 +56,7 @@ let isStale = false
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    isInteractive = e.isInteractive
-    if (isInteractive) {
+    if (e.isInteractive) {
       // The hooks read this to point at /aftermath in their messages.
       await $.env.set('AFTERMATH_PANE', '1')
       $.clock.every(20_000, () => (isOpen ? refresh($) : undefined))
@@ -70,13 +70,8 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'aftermath' }, async $ => {
-    note = ''
     asking = undefined
-    const opened = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 16, columns: 64 })
-    if (!opened.isPlaced) return { text: await print($, ['report', ...(await scope($))]) }
-    isOpen = true
-    await refresh($)
-    return {}
+    return (await open($)) ? {} : { text: await print($, ['report', ...(await scope($))]) }
   })
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
@@ -92,29 +87,15 @@ export const register: Register = on => {
 
   on('command.run', { command: 'aftermath:undo' }, async ($, e, next) => {
     const wanted = words(e.args)
-    if (!wanted.length) {
-      const opened = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 16, columns: 64 })
-      if (!opened.isPlaced) return next(e)
-      isOpen = true
-      await refresh($)
-      return {}
+    if (wanted.length) {
+      const { plans, error } = await plan($, wanted)
+      if (error) return { text: error }
+      if (!plans.some(p => p.possible)) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
+      asking = plans
     }
-    const { plans, error } = await plan($, wanted)
-    if (error) return { text: error }
-    const ready = plans.filter(p => p.possible)
-    if (!ready.length) return { text: plans.map(p => `${p.label} ${p.title}: ${p.reason}`).join('\n') || 'There is nothing to undo.' }
-    const steps = plans.flatMap(lines)
-    const shown = steps.length > 12 ? [...steps.slice(0, 12), `and ${steps.length - 12} more`] : steps
-    let answer: string
-    try {
-      answer = await $.ui.ask(`${shown.join('\n')}\n\nUndo ${count(ready.length)}?`, { header: 'Aftermath', options: ['Undo', 'Cancel'] })
-    } catch {
-      if (isInteractive) return { text: 'Nothing was changed.' } // Esc
-      return next(e) // nobody to ask here: the skill takes over, and its own prompt stands guard
-    }
-    if (answer !== 'Undo') return { text: 'Nothing was changed.' }
-    const outcome = await undo($, plans)
-    return { text: tell(outcome) }
+    if (await open($)) return {}
+    asking = undefined
+    return next(e) // no pane here: the skill takes over, and the hook asks before anything runs
   })
 
   on('tool.call', async ($, e, next) => {
@@ -147,35 +128,56 @@ export const register: Register = on => {
       )
     }
 
+    const isNarrow = e.props.bodyColumns < 56
+
     if (asking) {
+      // Every step is listed, however many there are: nobody can agree to what they weren't shown.
       const plans = asking
       const ready = plans.filter(p => p.possible)
-      const all = plans.flatMap(p => lines(p).map((text, n) => ({ text, id: `${p.id}-${n}` })))
-      const room = Math.max(4, e.props.scroll.bodyRows - 5)
       const only = plans.length === 1 ? plans[0] : undefined
+      const isLong = plans.flatMap(p => p.steps).length + plans.length - ready.length + 2 > e.props.scroll.bodyRows
       return (
         <Box flexDirection="column" paddingX={1}>
-          <Text bold>{only ? `Undo ${only.label} ${only.title}?` : `Undo ${count(ready.length)}?`}</Text>
-          <Box flexDirection="column" marginTop={1} marginBottom={1}>
-            {all.slice(0, room).map(line => (
-              <Text key={line.id} wrap="wrap">
-                {line.text}
+          <Box flexDirection={isNarrow ? 'column' : 'row'} justifyContent="space-between" columnGap={2} marginBottom={1}>
+            <Box flexDirection="row" columnGap={1} flexShrink={1} overflow="hidden">
+              <Text bold wrap="truncate-end">
+                {only ? `Undo ${only.label} ${only.title}?` : `Undo ${count(ready.length)}?`}
               </Text>
-            ))}
-            {all.length > room && <Text dimColor>{`and ${all.length - room} more`}</Text>}
+              {isLong && <Text color="warning">Scroll to see every step.</Text>}
+            </Box>
+            <Box flexDirection="row" columnGap={1} flexShrink={0}>
+              {ready.length > 0 && (
+                <Button key="yes" label="Undo" variant="primary" hotkey="y" autoFocus onPress={() => press($, plans)} />
+              )}
+              <Button key="no" label="Cancel" hotkey="n" onPress={back} />
+              {only && <Button key="keep" label="Keep it" hotkey="k" onPress={() => keep($, only)} />}
+            </Box>
           </Box>
-          <Box flexDirection="row" columnGap={2}>
-            {ready.length > 0 && (
-              <Button key="yes" label="Undo" variant="primary" hotkey="y" autoFocus onPress={() => press($, plans)} />
-            )}
-            <Button key="no" label="Cancel" hotkey="n" onPress={back} />
-            {only && <Button key="keep" label="Keep it" hotkey="k" onPress={() => keep($, only)} />}
-          </Box>
+          {plans.flatMap(p =>
+            lines(p).map(({ text, more }, n) => (
+              <Text key={`step-${p.id}-${n}`} wrap="wrap" dimColor={!p.possible}>
+                {text}
+                {more !== '' && <Text color="warning">{`  ${more}`}</Text>}
+              </Text>
+            )),
+          )}
         </Box>
       )
     }
 
-    const row = (item: Item, label: string, onPress: () => Promise<void>) => (
+    // Group names stand in a column of their own. Where there is no room for one, on a line of their own.
+    const section = (name: string, color: string, list: Item[], draw: (item: Item) => RenderElement) =>
+      list.length > 0 && (
+        <Box key={`section-${name}`} flexDirection={isNarrow ? 'column' : 'row'} columnGap={1} marginBottom={isNarrow ? 1 : 0}>
+          <Box width={12} flexShrink={0}>
+            <Text color={color}>{SHORT[name] ?? name}</Text>
+          </Box>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+            {list.map(draw)}
+          </Box>
+        </Box>
+      )
+    const row = (item: Item) => (
       <Box key={`row-${item.id}`} flexDirection="row" justifyContent="space-between" columnGap={2}>
         <Box flexDirection="row" columnGap={1} flexShrink={1} overflow="hidden">
           <Text bold wrap="truncate-end">
@@ -185,11 +187,11 @@ export const register: Register = on => {
             {facts(item)}
           </Text>
         </Box>
-        <Button key={`undo-${item.id}`} label={label} onPress={onPress} />
+        <Button key={`undo-${item.id}`} label={item.kind === 'process' ? 'stop' : 'undo'} onPress={() => consider($, [String(item.id)])} />
       </Box>
     )
     const groups = [...new Set(undoable.map(i => i.group))]
-    const freed = bytes(undoable.reduce((sum, i) => sum + (i.size ?? 0), 0))
+    const size = bytes(items.reduce((sum, i) => sum + (i.size ?? 0), 0))
     return (
       <Box flexDirection="column" paddingX={1}>
         {note !== '' && (
@@ -205,48 +207,33 @@ export const register: Register = on => {
             {isWide ? 'Nothing Claude changed is left on this machine.' : 'Nothing outside the repo has changed. What Claude installs, starts or edits elsewhere will show here.'}
           </Text>
         )}
-        {groups.map(group => (
-          <Box key={`group-${group}`} flexDirection="column" marginBottom={1}>
-            <Text color="suggestion">{group}</Text>
-            {undoable
-              .filter(i => i.group === group)
-              .map(item => row(item, item.kind === 'process' ? 'stop' : 'undo', () => consider($, [String(item.id)])))}
+        {items.length > 0 && (
+          <Box key="head" flexDirection="row" justifyContent="space-between" columnGap={2} marginBottom={1}>
+            <Box flexDirection="row" columnGap={1} flexShrink={1} overflow="hidden">
+              <Text bold>{count(items.length)}</Text>
+              <Text dimColor wrap="truncate-end">{`outside your repo${size ? `, ${size}` : ''}`}</Text>
+            </Box>
+            {undoable.length > 1 && (
+              <Button key="all" label={`Undo all ${undoable.length}`} hotkey="a" onPress={() => consider($, undoable.map(i => String(i.id)))} />
+            )}
+          </Box>
+        )}
+        {groups.map(group => section(group, 'suggestion', undoable.filter(i => i.group === group), row))}
+        {section('Needs you', 'warning', manual, item => (
+          <Box key={`row-${item.id}`} flexDirection="column">
+            <Text wrap="wrap">{`${item.title}: ${item.reason ?? ''}`}</Text>
+            {item.manual !== null && (
+              <Button key={`copy-${item.id}`} label={`copy: ${item.manual}`} plain dimColor onPress={press => copy($, item.manual ?? '', press.surface)} />
+            )}
           </Box>
         ))}
-        {manual.length > 0 && (
-          <Box flexDirection="column" marginBottom={1}>
-            <Text color="warning">Needs you</Text>
-            {manual.map(item => (
-              <Box key={`row-${item.id}`} flexDirection="column">
-                <Text wrap="wrap">{`${item.title}: ${item.reason ?? ''}`}</Text>
-                {item.manual !== null && (
-                  <Button key={`copy-${item.id}`} label={`copy: ${item.manual}`} plain dimColor onPress={press => copy($, item.manual ?? '', press.surface)} />
-                )}
-              </Box>
-            ))}
-          </Box>
-        )}
-        {permanent.length > 0 && (
-          <Box flexDirection="column" marginBottom={1}>
-            <Text color="error">Can't be undone</Text>
-            {permanent.slice(-6).map(item => (
-              <Text key={`row-${item.id}`} dimColor wrap="truncate-end">
-                {`${item.label}: ${item.title}`}
-              </Text>
-            ))}
-            {permanent.length > 6 && <Text dimColor>{`and ${permanent.length - 6} earlier`}</Text>}
-          </Box>
-        )}
-        <Box flexDirection="row" columnGap={2}>
-          {undoable.length > 1 && (
-            <Button
-              key="all"
-              label={`Undo all ${undoable.length}${freed ? `, freeing ${freed}` : ''}`}
-              hotkey="a"
-              onPress={() => consider($, undoable.map(i => String(i.id)))}
-            />
-          )}
-          {(isWide || (report?.earlier ?? 0) > 0) && (
+        {section('Permanent', 'error', permanent.slice(-5), item => (
+          <Text key={`row-${item.id}`} dimColor wrap="truncate-end">
+            {`${item.label}: ${item.title}`}
+          </Text>
+        ))}
+        {(isWide || (report?.earlier ?? 0) > 0) && (
+          <Box marginTop={1}>
             <Button
               key="wide"
               label={isWide ? 'Only this session' : `${report?.earlier} from other sessions`}
@@ -259,8 +246,8 @@ export const register: Register = on => {
                 return refresh($)
               }}
             />
-          )}
-        </Box>
+          </Box>
+        )}
       </Box>
     )
   })
@@ -276,6 +263,17 @@ async function run($: EngineInterface, argv: string[], env: Record<string, strin
 async function print($: EngineInterface, argv: string[]): Promise<string> {
   const { stdout, stderr } = await run($, argv, { COLUMNS: '100' })
   return stdout.trimEnd() || stderr.trimEnd()
+}
+
+/** Show the pane. False where nothing can draw one. */
+async function open($: EngineInterface): Promise<boolean> {
+  note = ''
+  const { isPlaced } = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, rows: 20, columns: 72 })
+  if (isPlaced) {
+    isOpen = true
+    await refresh($)
+  }
+  return isPlaced
 }
 
 async function scope($: EngineInterface): Promise<string[]> {
@@ -341,7 +339,7 @@ async function press($: EngineInterface, plans: Plan[]): Promise<void> {
   draw($)
   const outcome = await undo($, plans)
   busy = ''
-  note = tell(outcome)
+  note = tell(outcome, bytes((report?.items ?? []).reduce((sum, i) => sum + (outcome.done?.some(d => d.id === i.id) ? (i.size ?? 0) : 0), 0)))
   await refresh($)
 }
 
@@ -371,9 +369,10 @@ function count(number: number): string {
   return number === 1 ? '1 change' : `${number} changes`
 }
 
-function lines(one: Plan): string[] {
-  if (!one.possible) return [`${one.title}: left alone, ${one.reason ?? ''}`, ...(one.manual ? [`  ${one.manual}`] : [])]
-  return [...one.steps, ...(one.warning ? [`This ${one.warning}.`] : [])]
+/** What to show for one change: each step, and beside the last one what it takes with it. */
+function lines(one: Plan): { text: string; more: string }[] {
+  if (one.possible) return one.steps.map((text, n) => ({ text, more: n === one.steps.length - 1 ? (one.warning ?? '') : '' }))
+  return [{ text: `${one.title}: left alone, ${one.reason ?? ''}`, more: one.manual ?? '' }]
 }
 
 function facts(item: Item): string {
@@ -381,11 +380,12 @@ function facts(item: Item): string {
   return [kind, item.detail, bytes(item.size ?? 0)].filter(Boolean).join('  ')
 }
 
-function tell(outcome: Outcome): string {
+function tell(outcome: Outcome, size: string): string {
   if (outcome.error) return outcome.error
   const done = outcome.done ?? []
   const left = outcome.left ?? []
-  const first = done.length > 3 ? `Undone: ${count(done.length)}.` : done.length ? `Undone: ${done.map(d => d.title).join(', ')}.` : ''
+  const what = done.length > 3 ? count(done.length) : done.map(d => d.title).join(', ')
+  const first = done.length ? `Undone: ${what}${size ? `, about ${size}` : ''}.` : ''
   return [first, ...left.map(l => `Not undone: ${l.title}, ${l.reason}`)].filter(Boolean).join('\n')
 }
 

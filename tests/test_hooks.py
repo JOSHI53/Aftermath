@@ -153,6 +153,17 @@ class Approving(Hooks):
         self.assertEqual(asked["permissionDecisionReason"].splitlines()[0], "Undo 2 changes? This will:")
         self.assertIn("- npm uninstall --global --prefix %s cowsay" % NPM, asked["permissionDecisionReason"])
 
+    def test_more_steps_than_fit_are_never_cut_short(self):
+        """Nobody can agree to what they weren't shown, so a long list has to be split."""
+        self.bash("npm i -g " + " ".join("tool-%02d" % n for n in range(1, 46)))
+        answer = self.hook("PreToolUse", tool_name="Bash", tool_use_id="u1", tool_input={"command": ROOT + "/scripts/aftermath undo all"})["hookSpecificOutput"]
+        self.assertEqual(answer["permissionDecision"], "deny")
+        self.assertIn("47 steps, too many to show in one prompt", answer["permissionDecisionReason"])
+        answer = self.hook("PreToolUse", tool_name="Bash", tool_use_id="u2", tool_input={"command": ROOT + "/scripts/aftermath undo 3-42"})["hookSpecificOutput"]
+        self.assertEqual(answer["permissionDecision"], "ask")
+        for n in range(1, 41):
+            self.assertIn("tool-%02d" % n, answer["permissionDecisionReason"])
+
     def test_undo_needs_that_approval(self):
         code, _, err = self.cli("undo", "cowsay", "--yes", **self.inside)
         self.assertEqual(code, 1)

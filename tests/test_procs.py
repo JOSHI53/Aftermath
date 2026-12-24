@@ -136,6 +136,25 @@ class MadeUp(Case):
         table = self.table((1, 0, "init", ""), *[(100 + i, 1, c, "a") for i, c in enumerate(opened + driven)])
         self.assertEqual(self.roots(table), driven)
 
+    def test_a_container_is_not_listed_twice(self):
+        table = self.table((1, 0, "init", ""), (60, 1, "dockerd", "a"), (61, 60, "containerd --config x", "a"), (62, 1, "/usr/bin/containerd-shim-runc-v2 -id 1", "a"),
+                           (63, 62, "postgres", ""), (64, 1, "/usr/bin/conmon -c 1", "a"))
+        self.assertEqual(self.roots(table), ["dockerd"])
+
+    def test_docker_itself_is_stopped_last(self):
+        from aftermath import undo
+
+        s = Session(SESSION)
+        table = self.table((1, 0, "init", ""), (60, 1, "dockerd --debug", "a"), (70, 1, "vite", "a"))
+        with mock.patch.object(procs, "table", lambda: table):
+            with s.store:
+                for leftover in procs.leftovers(processes=table):
+                    s.store.record(SESSION, None, "process", "", leftover.key, "added", None, leftover.describe())
+                s.store.record(SESSION, None, "container", "", "c1", "added", None, {"name": "db"})
+            changes = undo.order(s.store.changes(SESSION))
+            self.assertEqual([c.kind for c in changes], ["process", "container", "process"])
+            self.assertEqual(undo.plan(changes[-1], look=undo.Look()).warning, "stops Docker, with every container in it")
+
     def test_undo_never_stops_what_it_runs_inside(self):
         me = os.getpid()
         table = self.table((1, 0, "init", ""), (70, 1, "tmux new", "a"), (80, 70, "bash", "a"), (me, 80, "aftermath undo all", "a"), (90, 70, "vim", "a"))

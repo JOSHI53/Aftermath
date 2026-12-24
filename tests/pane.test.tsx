@@ -62,13 +62,22 @@ test('the pane lists what changed, on every surface', async ($, on) => {
   await $.command.run(typed('aftermath'))
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    for (const text of [/cowsay/, /node vite/, /Running now/, /ffmpeg: it needs an administrator password/, /git: pushed to origin main/])
+    for (const text of ['4 changes', 'outside your repo, 6 KB', /cowsay/, /node vite/, /Running now/, /ffmpeg: it needs an administrator password/, /git: pushed to origin main/])
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     expect((await ui.find({ key: 'undo-2' }))?.text).toBe('stop')
-    expect((await ui.find({ key: 'all' }))?.text).toBe('Undo all 2, freeing 2 KB')
+    expect((await ui.find({ key: 'all' }))?.text).toBe('Undo all 2')
     expect(await ui.find({ key: 'undo-4' })).toBeUndefined()
     await ui.unmount()
   }
+})
+
+test('a narrow pane still shows every group', async ($, on) => {
+  machine(on, [COWSAY, SERVER, change(5, 'file', '~/.zshrc', { group: 'Files and settings', label: 'file', detail: '+1 -0 lines', size: null })])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile', props: { ...PANE.props, bodyColumns: 38 } })
+  for (const text of ['Running now', 'Packages', 'Files', '~/.zshrc', '+1 -0 lines']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await ui.unmount()
 })
 
 test('undo shows the exact step first, then runs it', async ($, on) => {
@@ -83,7 +92,7 @@ test('undo shows the exact step first, then runs it', async ($, on) => {
   const undone = ran.filter(r => r.words[0] === 'undo' && !r.words.includes('--plan'))
   expect(undone.map(r => r.words)).toEqual([['undo', '1', '--json', '--session', 'session-1']])
   expect(undone[0]?.env.AFTERMATH_CONFIRMED).toBe('{"1":["npm uninstall -g cowsay"]}')
-  expect(await ui.find({ type: 'Text', text: 'Undone: cowsay.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Undone: cowsay, about 2 KB.' })).toBeDefined()
   expect(await ui.find({ key: 'undo-1' })).toBeUndefined()
   await ui.unmount()
 })
@@ -146,25 +155,38 @@ test('where no pane can be drawn, the report is printed', async ($, on) => {
   expect(await $.command.run(typed('aftermath'))).toEqual({ text: 'plain text report' })
 })
 
-test('undo by name asks first', async ($, on) => {
-  const ran = machine(on, [COWSAY])
-  const asked: string[] = []
-  let answer = 'Cancel'
-  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
-    const question = e.questions[0]?.question ?? ''
-    asked.push(question)
-    return { result: { questions: e.questions, answers: answer === '' ? {} : { [question]: answer } } }
-  })
+test('undo by name goes straight to the question', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER])
   await $.session.start(start)
-  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Nothing was changed.' })
-  expect(asked[0]).toContain('npm uninstall -g cowsay')
-  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
-  answer = '' // Esc
-  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Nothing was changed.' })
-  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
-  answer = 'Undo'
-  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Undone: cowsay.' })
   expect(await $.command.run(typed('aftermath:undo', 'nope'))).toEqual({ text: 'nothing called nope is on the list' })
+  await $.command.run(typed('aftermath:undo', 'cowsay'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Undo npm -g cowsay?' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'npm uninstall -g cowsay' })).toBeDefined()
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
+  await ui.press({ key: 'yes' })
+  expect(await ui.find({ type: 'Text', text: 'Undone: cowsay, about 2 KB.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('every step is listed, however many there are', async ($, on) => {
+  const many = Array.from({ length: 40 }, (_, n) => change(n + 1, 'npm', `tool-${n + 1}`))
+  machine(on, many)
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'all' })
+  for (const { title } of many) expect(await ui.find({ type: 'Text', text: `npm uninstall -g ${title}` })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Scroll to see every step.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('without a pane, the skill takes over', async ($, on) => {
+  const ran = machine(on, [COWSAY], { placed: false })
+  on('command.run', { command: 'aftermath:undo' }, () => ({ text: 'the skill' }))
+  await $.session.start({ ...start, isInteractive: false })
+  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'the skill' })
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED !== undefined)).toBe(false)
 })
 
 test('a broken tool is reported, not thrown', async ($, on) => {

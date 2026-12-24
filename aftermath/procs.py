@@ -21,6 +21,10 @@ _APPS = (r"^(?:firefox|(?:google-)?chrome|chromium|brave|msedge|microsoft-edge|o
          r"(?:-(?:stable|beta|dev|nightly|esr|bin|browser|gui))*(?:\.appimage)?$")
 _AUTOMATED = ("--headless", "-headless", "--remote-debugging-p", "--enable-automation", "--marionette")
 
+# What a container runs in. The container has a line of its own, and stopping
+# this would only kill it.
+_PLUMBING = ("containerd-shim", "conmon", "docker-proxy")
+
 
 class Process:
     __slots__ = ("pid", "ppid", "start", "started", "argv", "session", "marked", "cwd", "ports")
@@ -260,7 +264,7 @@ def leftovers(session=None, minimum_age=1.0, processes=None, busy=None):
         if process.session not in busy and not orphan or since is not None and process.started > since - 2:
             continue
         members = [p for p in tree(processes, process) if p.pid not in mine]
-        if not any(_is_app(m) for m in members):
+        if not process.program.startswith(_PLUMBING) and not any(_is_app(m) for m in members):
             found.append((process, members, orphan))
     _attach_ports([m for _, members, _ in found for m in members])
     return [Leftover(root, members, orphan) for root, members, orphan in sorted(found, key=lambda f: f[0].started)]

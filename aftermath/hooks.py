@@ -199,6 +199,9 @@ def _on_its_own(command):
     return undos == 1
 
 
+_ROOM = 40  # lines a permission prompt can show
+
+
 def _ask_before_undo(data, words):
     from . import undo
 
@@ -219,11 +222,13 @@ def _ask_before_undo(data, words):
             lines.append("  This %s." % plan.warning)
     if not ready:
         return _decision("deny", "Aftermath: nothing here can be undone.\n" + "\n".join(lines[:20]))
+    if len(lines) > _ROOM:  # nobody can agree to what they weren't shown
+        return _decision("deny", "Aftermath: that is %d steps, too many to show in one prompt. Undo them in parts, by name or by number like 1-20, "
+                                 "or run `aftermath undo` in your own terminal." % len(lines))
     with store:
         store.drop_tickets(session)
         store.issue_ticket(session, [c.id for c in chosen], ready)
-    shown = lines[:25] + (["- and %d more" % (len(lines) - 25)] if len(lines) > 25 else [])
-    return _decision("ask", "Undo %s? This will:\n%s" % ("1 change" if len(ready) == 1 else "%d changes" % len(ready), "\n".join(shown)))
+    return _decision("ask", "Undo %s? This will:\n%s" % ("1 change" if len(ready) == 1 else "%d changes" % len(ready), "\n".join(lines)))
 
 
 def _decision(decision, reason):

@@ -217,10 +217,15 @@ def limit_to(plans, approved):
     return plans
 
 
+_ENGINES = ("dockerd", "containerd", "colima", "limactl")
+
+
 def _plan_process(result, info, look):
     root = look.process(info["pid"], info["start"])
     more = len(procs.tree(look.processes(), root)) - 1
-    if root.program.lower() in ("tmux", "screen"):
+    if root.program.lower() in _ENGINES:
+        result.warning = "stops Docker, with every container in it"
+    elif root.program.lower() in ("tmux", "screen"):
         result.warning = "closes every window in that %s server, including any you opened" % root.program.lower()
     elif more:
         result.warning = "also stops %s it started" % ("the process" if more == 1 else "%d processes" % more)
@@ -682,7 +687,13 @@ def order(changes):
     rank = {"process": 0, "container": 1, "network": 2, "volume": 3, "image": 4}
     # Within one command, packages go before the settings and folders that hold them.
     holders = ("file", "home", "program", "app")
-    return sorted(changes, key=lambda c: (rank.get(c.kind, 5), -(c.call or 0), c.kind in holders, c.dependency or 0, -c.id))
+
+    def place(change):
+        if change.kind == "process" and (change.after or {}).get("command", "").split(" ")[0].lower() in _ENGINES:
+            return 9  # containers can only be removed while Docker still runs
+        return rank.get(change.kind, 5)
+
+    return sorted(changes, key=lambda c: (place(c), -(c.call or 0), c.kind in holders, c.dependency or 0, -c.id))
 
 
 # --------------------------------------------------------------------------
