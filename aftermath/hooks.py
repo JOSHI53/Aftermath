@@ -296,7 +296,7 @@ def stop(data):
         return None
     with store:
         store.db.execute("UPDATE sessions SET notified=? WHERE id=?", (max(c.id for c in fresh), session))
-    words = report.summary(fresh)
+    words = report.named(fresh)
     if not words or not paths.config()["notify"]:
         return None
     return {"systemMessage": "Changed outside your repo: %s. See /aftermath:report, or undo with /aftermath:undo" % words}

@@ -65,7 +65,7 @@ def _option(argv, name):
 
 def _scope(argv):
     """The session to look at: named, or the one this command runs in. None means all."""
-    if "--all" in argv or "all" in argv[:1] and "undo" not in argv:
+    if "--all" in argv:
         return None
     return _option(argv, "--session") or os.environ.get("CLAUDE_CODE_SESSION_ID") or None
 
@@ -95,21 +95,18 @@ def report_command(argv):
     if session is not None:
         more = len([c for c in store.changes() if c.session != session and not c.dependency and c.kind not in undo.PERMANENT])
         print(report.render(items, "this session" if session == os.environ.get("CLAUDE_CODE_SESSION_ID") else "session " + session[:8],
-                            color, undo_hint=_undo_hint(), more=more))
+                            color, undo_hint=_undo_hint(), more=more, all_hint="/aftermath:report --all" if _inside_claude() else "aftermath report --all"))
         return 0
-    if not items:
-        print(report.render([], "all sessions", color))
-        return 0
-    groups = {}
+    names, latest = {}, {}
     for item in items:
-        groups.setdefault(item.change.session, []).append(item)
-    for number, (identifier, members) in enumerate(sorted(groups.items(), key=lambda g: -max(i.change.created for i in g[1]))):
-        row = store.session(identifier)
-        where = os.path.basename(row["project"]) if row and row["project"] else "home folder"
-        when = time.strftime("%a %d %b %H:%M", time.localtime(min(i.change.created for i in members)))
-        if number:
-            print()
-        print(report.render(members, "%s, %s" % (where, when), color, undo_hint=_undo_hint()))
+        identifier = item.change.session
+        latest[identifier] = max(latest.get(identifier, 0), item.change.created)
+        if identifier not in names:
+            row = store.session(identifier)
+            where = "aftermath run" if identifier.startswith("run-") else os.path.basename(row["project"]) if row and row["project"] else "home folder"
+            names[identifier] = "%s, %s" % (where, time.strftime("%a %d %b %H:%M", time.localtime(row["started"] if row else item.change.created)))
+    items.sort(key=lambda i: (-latest[i.change.session], i.change.session, i.change.id))
+    print(report.render(items, "all sessions", color, undo_hint=_undo_hint(), section_of=lambda i: names[i.change.session]))
     return 0
 
 

@@ -248,18 +248,17 @@ def plural(count, noun):
     return "%d %ss" % (count, noun)
 
 
-def summary(changes, limit=4):
-    """`2 npm packages, a container and 3 files outside the repo`."""
-    counts = {}
+def named(changes, limit=3):
+    """`npm package cowsay, container pg-dev and 4 more`."""
+    parts = []
     for change in changes:
         if change.dependency or change.kind in undo.PERMANENT:
             continue
-        counts[change.kind] = counts.get(change.kind, 0) + 1
-    ranked = sorted(counts, key=lambda k: list(_NOUNS).index(k) if k in _NOUNS else 99)
-    parts = [plural(counts[k], _NOUNS.get(k, k)) for k in ranked]
-    if len(parts) > limit:
-        rest = sum(counts[k] for k in ranked[limit - 1:])
-        parts = parts[: limit - 1] + ["%d other thing%s" % (rest, "" if rest == 1 else "s")]
+        title = Item(change, None).title
+        noun = "" if change.kind in ("file", "home", "program", "app") else _NOUNS.get(change.kind, change.kind) + " "
+        parts.append("%s%s%s" % ("removed " if change.action == "removed" else "", noun, fit(title, 48)))
+    if len(parts) > limit + 1:
+        parts = parts[:limit] + ["%d more" % (len(parts) - limit)]
     return joined(parts)
 
 
@@ -298,34 +297,34 @@ def fit(text, width):
     return text if len(text) <= width else text[: max(0, width - 1)] + "…"
 
 
-def render(items, title, color=False, width=None, undo_hint="aftermath undo", more=0):
-    """The report as text."""
+def render(items, title, color=False, width=None, undo_hint="aftermath undo", more=0, all_hint="aftermath report --all", section_of=None):
+    """The report as text. `section_of` names the heading an item goes under; by default its group."""
     style = Style(color)
     width = min(width or shutil.get_terminal_size((100, 24)).columns, 120)
-    lines = [style.bold("Aftermath") + "  " + title, ""]
+    lines = [style.bold("Aftermath") + "  " + title]
     undoable = [i for i in items if i.section == UNDO]
     manual = [i for i in items if i.section == MANUAL]
     permanent = [i for i in items if i.section == PERMANENT]
     if not items:
-        lines.append("Nothing outside the repo has changed.")
+        lines += ["", "Nothing outside the repo has changed."]
     if undoable:
         id_width = max(len(str(i.change.id)) for i in undoable + manual) + 1
         name_width = min(max(len(i.title) for i in undoable), 34)
         label_width = max(len(i.label) for i in undoable)
-        group = None
+        facts = {i: "  ".join(p for p in (i.detail, size_text(i.size)) if p) for i in undoable}
+        facts_width = min(max(len(f) for f in facts.values()), 40)
+        heading = None
         for item in undoable:
-            if item.group != group:
-                if group is not None:
-                    lines.append("")
-                group = item.group
-                lines.append(style("1;36", group))
+            name = section_of(item) if section_of else item.group
+            if name != heading:
+                heading = name
+                lines += ["", style("1;36", name)]
             left = "  %s  %s  %s" % (style("33", ("#%d" % item.change.id).rjust(id_width)), item.label.ljust(label_width),
                                      style.bold(fit(item.title, name_width).ljust(name_width)))
-            used = 2 + id_width + 2 + label_width + 2 + name_width
-            facts = "  ".join(p for p in (item.detail, size_text(item.size)) if p)
-            room = width - used - 2
-            source = "  " + item.command if item.command and room - len(facts) > 24 else ""
-            lines.append(left + "  " + fit(facts, room) + style.dim(fit(source, room - len(facts))))
+            room = width - (2 + id_width + 2 + label_width + 2 + name_width) - 2
+            words = fit(facts[item], room).ljust(min(facts_width, room))
+            source = "  " + item.command if item.command and room - len(words) > 20 else ""
+            lines.append((left + "  " + words + style.dim(fit(source, room - len(words)))).rstrip())
     if manual:
         lines += ["", style("1;33", "Needs you")]
         for item in manual:
@@ -338,9 +337,8 @@ def render(items, title, color=False, width=None, undo_hint="aftermath undo", mo
             note = "  (%s)" % item.change.note if item.change.note else ""
             lines.append("  %s: %s%s" % (item.label, item.title, note))
     if undoable:
-        total = sum(i.size or 0 for i in undoable)
-        lines += ["", "%s can be undone%s: %s" % (plural(len(undoable), "change"), ", freeing about %s" % size_text(total) if size_text(total) else "",
-                                                  style.bold(undo_hint))]
+        freed = size_text(sum(i.size or 0 for i in undoable))
+        lines += ["", "%s can be undone%s: %s" % (plural(len(undoable), "change"), ", freeing about %s" % freed if freed else "", style.bold(undo_hint))]
     if more:
-        lines.append(style.dim("%s from earlier sessions: aftermath report --all" % plural(more, "change")))
+        lines.append(style.dim("%s from other sessions: %s" % (plural(more, "change"), all_hint)))
     return "\n".join(lines)
