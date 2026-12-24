@@ -32,13 +32,9 @@ jobs:
       - name: Unit tests
         run: python3 -m tests
 
-      - name: About this Mac (temporary)
-        if: runner.os == 'macOS' && (success() || failure())
-        run: |
-          sw_vers; uname -m; csrutil status; which -a python3
-          time ps -axwwE -o pid= -o ppid= -o stat= -o lstart= -o command= | wc -l
-          CLAUDE_X=1 /usr/bin/python3 -c 'import subprocess, os; print("Apple python shows its environment:", b"CLAUDE_X=1" in subprocess.run(["ps", "-E", "-ww", "-p", str(os.getpid()), "-o", "command="], stdout=subprocess.PIPE).stdout)'
-          CLAUDE_X=1 python3 -c 'import subprocess, os; print("this python shows its environment:", b"CLAUDE_X=1" in subprocess.run(["ps", "-E", "-ww", "-p", str(os.getpid()), "-o", "command="], stdout=subprocess.PIPE).stdout)'
+      - name: Unit tests on Apple's own Python
+        if: matrix.name == 'macOS' && (success() || failure())
+        run: /usr/bin/python3 -m tests
 
       # Installs real things with Homebrew, npm, Docker and the rest, undoes them,
       # and checks that each manager lists exactly what it did before.

@@ -1,11 +1,14 @@
 """Noticing what a command changed, and tying it to the right command."""
 
+import collections
 import json
 import os
 import shutil
+import subprocess
 import sys
+from unittest import mock
 
-from .support import BREW, HOME, NPM, PROJECT, Case, Session, read, reset, write
+from .support import BREW, HOME, NPM, PROJECT, ROOT, Case, Session, read, reset, write
 
 
 class Installing(Case):
@@ -330,6 +333,49 @@ class Leaving(Case):
         self.assertNotIn("supersecret", json.dumps([c.command for c in s.store.changes()]))
         with open(os.environ["AFTERMATH_HOME"] + "/ledger.db", "rb") as handle:
             self.assertNotIn(b"supersecret", handle.read())
+
+
+def asked_for(action):
+    """What an action asks the disk about, and how often."""
+    asked = collections.Counter()
+
+    def counting(real):
+        def wrapped(path=".", *more, **options):
+            asked[str(path)] += 1
+            return real(path, *more, **options)
+        return wrapped
+
+    with mock.patch.multiple(os, **{n: counting(getattr(os, n)) for n in ("stat", "lstat", "listdir", "scandir")}):
+        action()
+    return asked
+
+
+class Looking(Case):
+    """Every command pays for two looks, and some places are slow to answer."""
+
+    def test_no_place_is_asked_about_again_and_again(self):
+        s = Session()
+        with s.store:
+            asked = asked_for(lambda: s.tracker.observe("npm test"))
+        self.assertEqual({p: n for p, n in asked.items() if n > 6}, {})
+
+    def test_a_mac_is_never_asked_what_is_in_slash_home(self):
+        """There /home belongs to the automounter. A look inside took 60 ms, and there were six of them."""
+        code = """if True:
+            import json, os, re, shutil, sqlite3, subprocess, sys, tempfile
+            from unittest import mock
+            sys.platform = "darwin"
+            sys.path.insert(0, %r)
+            from tests.test_tracker import Session, asked_for
+            from aftermath import collect, paths, undo
+            assert paths.MAC and paths.HOME.startswith(tempfile.gettempdir())
+            s = Session()
+            with s.store:
+                asked = asked_for(lambda: (s.tracker.observe("npm test"), undo._which("no-such-tool")))
+            print(len(asked) > 50, [p for p in asked if p.startswith(("/home", "/net"))])
+        """ % ROOT
+        done = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin", "HOME": "/"})
+        self.assertEqual(done.stdout.decode().strip(), "True []", done.stderr.decode()[-900:])
 
 
 class Sizes(Case):

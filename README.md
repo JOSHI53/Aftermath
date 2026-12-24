@@ -171,7 +171,9 @@ Everything is deleted after 30 days, or right away with `aftermath purge`.
 
 <br>
 
-SPEED
+On GitHub's M1 test Mac, a command takes about 80 ms longer: 42 for the look before it and 39
+for the one after. A command that only reads, like `git status` or `cat`, takes 31 ms longer.
+`/aftermath doctor` measures it on your machine.
 
 </details>
 

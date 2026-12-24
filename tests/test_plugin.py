@@ -3,8 +3,10 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from .support import ROOT
@@ -69,8 +71,38 @@ class Packaging(unittest.TestCase):
             if name.endswith(".py"):
                 self.assertNotRegex(text("aftermath/" + name), r"urlopen|http\.client|AF_INET|requests\.", name)
 
+    def test_the_launcher_on_a_mac(self):
+        """Which Python it takes there, and how, with stand-ins that say how they were called."""
+        with tempfile.TemporaryDirectory() as mac:
+            script = re.sub(r"(?<!\w)/(opt|usr|Library)/", mac + r"/\1/", text("scripts/aftermath"))
+
+            def add(path, body):
+                os.makedirs(os.path.dirname(mac + path), exist_ok=True)
+                with open(mac + path, "w") as handle:
+                    handle.write("#!/bin/sh\n%s\n" % body)
+                os.chmod(mac + path, 0o755)
+
+            def run():
+                done = subprocess.run(["/bin/sh", "-c", script, "/plugin/scripts/aftermath", "hook", "Stop"], stdout=subprocess.PIPE,
+                                      env={"HOME": "/Users/me", "PATH": mac + "/nothing"})
+                return done.returncode, done.stdout.decode().strip()
+
+            plain, start = "-I -S", "/plugin/scripts/start.py hook Stop"
+            cached = plain + " -X pycache_prefix=/Users/me/Library/Caches/com.apple.python"
+            add("/usr/bin/python3", 'echo shim "$@"')
+            add("/usr/bin/xcode-select", "exit 2")
+            self.assertEqual(run(), (0, ""), "without developer tools this one only opens a dialog")
+            add("/usr/bin/xcode-select", "exit 0")
+            self.assertEqual(run(), (0, "shim %s %s" % (cached, start)))
+            add("/Library/Developer/CommandLineTools/usr/bin/python3", 'echo tools "$@"')
+            self.assertEqual(run(), (0, "tools %s %s" % (cached, start)))
+            add("/usr/local/bin/python3", 'echo local "$@"')
+            self.assertEqual(run(), (0, "local %s %s" % (plain, start)))
+            add("/opt/homebrew/bin/python3", 'echo homebrew "$@"')
+            self.assertEqual(run(), (0, "homebrew %s %s" % (plain, start)))
+
     def test_the_launcher_explains_a_missing_python(self):
-        script = text("scripts/aftermath").replace("/opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 python3", "no-such-python")
+        script = text("scripts/aftermath").replace('/opt/homebrew/bin/python3 /usr/local/bin/python3 "$apple" /usr/bin/python3 python3', "no-such-python")
         for words, expected in ((["hook", "Stop"], (0, b"")), (["report"], (1, b"Aftermath needs Python 3.8 or newer, and none was found.\n"))):
             done = subprocess.run(["sh", "-c", script, ROOT + "/scripts/aftermath"] + words, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual((done.returncode, done.stderr), expected)
