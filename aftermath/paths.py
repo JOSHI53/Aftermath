@@ -26,6 +26,10 @@ TRASH_DIR = os.path.join(STATE_DIR, "trash")
 ERROR_LOG = os.path.join(STATE_DIR, "errors.log")
 CONFIG_PATH = os.environ.get("AFTERMATH_CONFIG") or os.path.join(CONFIG_HOME, "aftermath", "config.json")
 
+#: Homebrew on Linux. A Mac doesn't look there: on macOS a look inside /home wakes
+#: the automounter, which took 60 ms on every try.
+LINUXBREW = () if MAC else ("/home/linuxbrew/.linuxbrew", HOME + "/.linuxbrew")
+
 DEFAULTS = {
     "notify": True,  # one line after a turn that changed something outside the repo
     "backup": True,  # keep copies of files so edits can be undone
@@ -94,6 +98,12 @@ def spread(pattern):
         else:
             found = [f for f in ("%s/%s" % (f, part) for f in found) if os.path.lexists(f)]
     return found
+
+
+def on_path():
+    """The folders on PATH, without the Windows ones that WSL adds: those are slow to look at, and nothing in them belongs to this side."""
+    folders = dict.fromkeys((os.environ.get("PATH") or "").split(os.pathsep))
+    return [f for f in folders if f and not (f.startswith("/mnt/") and f[6:7] in ("", "/"))]
 
 
 def names(folder):

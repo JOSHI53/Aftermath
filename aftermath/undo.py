@@ -388,7 +388,7 @@ def _plan_docker(result, change, siblings):
 
 
 #: Where these tools live besides the home folder.
-_TOOLS = ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/go/bin", "/snap/bin")
+_TOOLS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/snap/bin") + tuple(p + "/bin" for p in paths.LINUXBREW)
 
 
 def _search_path(*first):

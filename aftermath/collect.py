@@ -150,8 +150,7 @@ def brew_prefixes():
 
 def _find_brew():
     found = []
-    for prefix in (os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew",
-                   os.path.join(HOME, ".linuxbrew")):
+    for prefix in (os.environ.get("HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local") + paths.LINUXBREW:
         if prefix and prefix not in found and (
             os.path.isdir(os.path.join(prefix, "Cellar")) or os.path.exists(os.path.join(prefix, "bin", "brew"))
         ):
@@ -265,9 +264,9 @@ def _node_prefixes():
         found.append(os.path.expanduser(match.group(1).strip("\"'").replace("${HOME}", HOME)))
     found += brew_prefixes()
     found += ["/usr/local", "/usr"]
-    for folder in (os.environ.get("PATH") or "").split(os.pathsep):
+    for folder in paths.on_path():
         npm = os.path.join(folder, "npm")
-        if folder and os.path.exists(npm):
+        if os.path.exists(npm):
             real = os.path.realpath(npm)
             if "/lib/node_modules/npm/" in real:
                 found.append(real.split("/lib/node_modules/npm/")[0])
@@ -367,10 +366,10 @@ class Volta(Kind):
 def _python_prefixes():
     found = list(brew_prefixes())
     found += ["/usr/local", HOME + "/.local"]
-    for folder in (os.environ.get("PATH") or "").split(os.pathsep):
+    for folder in paths.on_path():
         python = os.path.join(folder, "python3")
         # A virtualenv belongs to a project, so it isn't a machine-wide place.
-        if folder and os.path.exists(python) and not os.path.exists(os.path.join(os.path.dirname(folder), "pyvenv.cfg")):
+        if os.path.exists(python) and not os.path.exists(os.path.join(os.path.dirname(folder), "pyvenv.cfg")):
             found.append(os.path.dirname(os.path.dirname(os.path.realpath(python))))
     for pattern in (
         "/Library/Frameworks/Python.framework/Versions/3*",
