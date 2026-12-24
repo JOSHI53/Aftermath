@@ -1,0 +1,175 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+const PANE = {
+  plugin: 'aftermath',
+  component: 'Pane',
+  requestId: 'aftermath',
+  props: { title: 'Aftermath', isFocused: true, bodyColumns: 64, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+} as const
+
+const change = (id: number, kind: string, title: string, more = {}) => ({
+  id, kind, title, group: 'Packages', label: 'npm -g', detail: '1.0.0', section: 'undo', size: 2048, command: `npm i -g ${title}`, reason: null, manual: null, ...more,
+})
+const COWSAY = change(1, 'npm', 'cowsay')
+const SERVER = change(2, 'process', 'node vite', { group: 'Running now', label: 'process', detail: ':5173, up 2h', size: null })
+const CORPORATE = change(3, 'apt', 'ffmpeg', { section: 'manual', reason: 'it needs an administrator password', manual: 'sudo apt-get remove ffmpeg' })
+const PUSH = change(4, 'remote', 'pushed to origin main', { section: 'permanent', label: 'git', group: 'Left the machine', detail: '' })
+
+type Ran = { words: string[]; env: Record<string, string> }
+
+/** Stands in for the command line tool and the rest of the engine. Returns what was run. */
+function machine(on: On, items: object[], { placed = true, earlier = 0, broken = false } = {}): Ran[] {
+  const ran: Ran[] = []
+  let left = [...items] as { id: number; title: string }[]
+  mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('env.set', () => ({ value: {} }))
+  on('command.register', () => ({ value: { command: 'aftermath' } }))
+  on('ui.open', () => ({ value: placed ? { isPlaced: true } : { isPlaced: false, reason: 'no panes here' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+  on('tool.call', (_, e, next) => (e.tool === 'AskUserQuestion' ? next(e) : { result: {} }))
+  on('process.run', (_, e) => {
+    const [, ...words] = e.argv
+    ran.push({ words, env: (e.init?.env ?? {}) as Record<string, string> })
+    const numbers = words.filter(w => /^\d+$/.test(w)).map(Number)
+    let answer: unknown = 'plain text report'
+    if (broken) answer = 'Traceback: no'
+    else if (words[0] === 'report' && words.includes('--json')) answer = { items: left, earlier }
+    else if (words[0] === 'undo' && words.includes('--plan'))
+      answer = words.includes('nope')
+        ? { error: 'nothing called nope is on the list' }
+        : { changes: left.filter(i => numbers.includes(i.id) || words.includes(i.title)).map(i => ({ id: i.id, label: 'npm -g', title: i.title, possible: true, steps: [`npm uninstall -g ${i.title}`], warning: null, reason: null, manual: null })) }
+    else if (words[0] === 'undo') {
+      answer = { done: left.filter(i => numbers.includes(i.id)), left: [] }
+      left = left.filter(i => !numbers.includes(i.id))
+    } else if (words[0] === 'keep') left = left.filter(i => !numbers.includes(i.id))
+    return { value: { exitCode: 0, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  return ran
+}
+
+const start = { cwd: '/', surface: 'terminal', isInteractive: true } as const
+/** What Enter on `/command args` raises. */
+const typed = (command: string, args = '') => ({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } }) as const
+
+test('the pane lists what changed, on every surface', async ($, on) => {
+  machine(on, [COWSAY, SERVER, CORPORATE, PUSH])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    for (const text of [/cowsay/, /node vite/, /Running now/, /ffmpeg: it needs an administrator password/, /git: pushed to origin main/])
+      expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    expect((await ui.find({ key: 'undo-2' }))?.text).toBe('stop')
+    expect((await ui.find({ key: 'all' }))?.text).toBe('Undo all 2, freeing 2 KB')
+    expect(await ui.find({ key: 'undo-4' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('undo shows the exact step first, then runs it', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'undo-1' })
+  expect(await ui.find({ type: 'Text', text: 'npm uninstall -g cowsay' })).toBeDefined()
+  expect(ran.some(r => r.words[0] === 'undo' && !r.words.includes('--plan'))).toBe(false)
+  await ui.press({ key: 'yes' })
+  const undone = ran.filter(r => r.words[0] === 'undo' && !r.words.includes('--plan'))
+  expect(undone.map(r => r.words)).toEqual([['undo', '1', '--json', '--session', 'session-1']])
+  expect(undone[0]?.env.AFTERMATH_CONFIRMED).toBe('1')
+  expect(await ui.find({ type: 'Text', text: 'Undone: cowsay.' })).toBeDefined()
+  expect(await ui.find({ key: 'undo-1' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('cancel changes nothing', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER])
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'all' })
+  expect(await ui.find({ type: 'Text', text: 'Undo 2 changes?' })).toBeDefined()
+  await ui.press({ key: 'no' })
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED === '1')).toBe(false)
+  expect(await ui.find({ key: 'undo-1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('only an undo that was approved carries the approval', async ($, on) => {
+  const ran = machine(on, [COWSAY, SERVER], { earlier: 3 })
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'wide' })
+  await ui.press({ key: 'undo-1' })
+  await ui.press({ key: 'keep' })
+  await $.command.run(typed('aftermath:report'))
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED === '1')).toBe(false)
+  expect(ran.some(r => r.words[0] === 'report' && r.words.includes('--all'))).toBe(true)
+  expect(ran.some(r => r.words[0] === 'keep' && r.words[1] === '1')).toBe(true)
+  await ui.unmount()
+})
+
+test('a step for the user can be copied', async ($, on) => {
+  machine(on, [CORPORATE])
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'copy-3' })
+  expect(copied).toEqual(['sudo apt-get remove ffmpeg'])
+  await ui.unmount()
+})
+
+test('it reads again only while it is open', async ($, on) => {
+  const ran = machine(on, [])
+  await $.session.start(start)
+  await $.tool.call({ tool: 'Bash', command: 'npm i -g cowsay' })
+  expect(ran.length).toBe(0)
+  await $.command.run(typed('aftermath'))
+  expect(ran.length).toBe(1)
+})
+
+test('where no pane can be drawn, the report is printed', async ($, on) => {
+  machine(on, [COWSAY], { placed: false })
+  await $.session.start({ ...start, isInteractive: false })
+  expect(await $.command.run(typed('aftermath'))).toEqual({ text: 'plain text report' })
+})
+
+test('undo by name asks first', async ($, on) => {
+  const ran = machine(on, [COWSAY])
+  const asked: string[] = []
+  let answer = 'Cancel'
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const question = e.questions[0]?.question ?? ''
+    asked.push(question)
+    return { result: { questions: e.questions, answers: { [question]: answer } } }
+  })
+  await $.session.start(start)
+  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Nothing was changed.' })
+  expect(asked[0]).toContain('npm uninstall -g cowsay')
+  expect(ran.some(r => r.env.AFTERMATH_CONFIRMED === '1')).toBe(false)
+  answer = 'Undo'
+  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Undone: cowsay.' })
+  expect(await $.command.run(typed('aftermath:undo', 'nope'))).toEqual({ text: 'nothing called nope is on the list' })
+})
+
+test('a broken tool is reported, not thrown', async ($, on) => {
+  machine(on, [COWSAY], { broken: true })
+  await $.session.start(start)
+  await $.command.run(typed('aftermath'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text' })).toBeDefined()
+  await ui.unmount()
+  expect(await $.command.run(typed('aftermath:undo', 'cowsay'))).toEqual({ text: 'Aftermath could not read its list of changes.' })
+})
