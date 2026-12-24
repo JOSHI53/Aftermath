@@ -153,6 +153,24 @@ def same(a, b):
     return (a.get("size"), a.get("mtime")) == (b.get("size"), b.get("mtime"))
 
 
+def same_tree(a, b):
+    """Do two folders hold the same names and sizes?"""
+
+    def listing(top):
+        out = {}
+        for folder, names, entries in os.walk(top):
+            for name in names + entries:
+                path = os.path.join(folder, name)
+                info = os.lstat(path)
+                out[os.path.relpath(path, top)] = (stat.S_IFMT(info.st_mode), info.st_size if stat.S_ISREG(info.st_mode) else 0)
+        return out
+
+    try:
+        return listing(a) == listing(b)
+    except OSError:
+        return False
+
+
 def topmost_missing(path):
     """For `mkdir -p a/b/c`, the first folder that doesn't exist yet."""
     while True:

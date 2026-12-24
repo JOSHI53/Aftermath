@@ -22,10 +22,11 @@ from .store import Change
 
 
 class Call:
-    __slots__ = ("start", "end", "session", "cwd", "tool", "text", "failed")
+    __slots__ = ("start", "end", "session", "cwd", "tool", "text", "background", "failed")
 
-    def __init__(self, start, session, cwd, tool, text):
-        self.start, self.end, self.session, self.cwd, self.tool, self.text, self.failed = start, None, session, cwd, tool, text, False
+    def __init__(self, start, session, cwd, tool, text, background=False):
+        self.start, self.end, self.session, self.cwd, self.tool, self.text = start, None, session, cwd, tool, text
+        self.background, self.failed = background, False
 
     @property
     def project(self):
@@ -82,7 +83,7 @@ def _start(calls, sessions, entry):
         if text:
             session = entry.get("sessionId") or ""
             sessions.add(session)
-            calls[block["id"]] = Call(when, session, entry.get("cwd") or "", block["name"], text)
+            calls[block["id"]] = Call(when, session, entry.get("cwd") or "", block["name"], text, bool(given.get("run_in_background")))
 
 
 def _finish(calls, line):
@@ -117,7 +118,7 @@ class Windows:
         index = bisect.bisect_right(self.starts, when + 1)
         for call in reversed(self.calls[max(0, index - 300):index]):
             end = call.end if call.end is not None else call.start + _LAST_RESORT
-            if "run_in_background" in call.text or call.end is not None and call.end - call.start < 2 and "&" in call.text:
+            if call.background or call.end is not None and call.end - call.start < 2 and "&" in call.text:
                 end = max(end, call.start + _LAST_RESORT)
             if when > end + 2:
                 continue

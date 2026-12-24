@@ -79,10 +79,22 @@ def _matching_paren(text, pos):
     return n
 
 
-def parse(text, _depth=0):
+_PLAIN = re.compile(r"[^\s\\'\"$`#<>&|;()]+")
+_PLAIN_QUOTED = re.compile(r'[^"\\$]+')
+_parsed = ("", [])  # the last command parsed; each hook asks several questions about one
+
+
+def parse(text):
     """Split a command line into Segments. Never raises on odd input."""
+    global _parsed
+    if _parsed[0] != text:
+        _parsed = (text, _parse(text, 0))
+    return list(_parsed[1])
+
+
+def _parse(text, depth):
     segments = []
-    if not text or _depth > 4:
+    if not text or depth > 4:
         return segments
     text = text[:200000]
     argv, redirects = [], []
@@ -117,6 +129,12 @@ def parse(text, _depth=0):
         argv, redirects = [], []
 
     while i < n:
+        plain = _PLAIN.match(text, i)
+        if plain:
+            word.append(plain.group())
+            in_word = True
+            i = plain.end()
+            continue
         c = text[i]
         if c == "\\":
             if i + 1 < n and text[i + 1] == "\n":
@@ -137,6 +155,11 @@ def parse(text, _depth=0):
             in_word = True
             i += 1
             while i < n and text[i] != '"':
+                plain = _PLAIN_QUOTED.match(text, i)
+                if plain:
+                    word.append(plain.group())
+                    i = plain.end()
+                    continue
                 if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`\n':
                     if text[i + 1] != "\n":
                         word.append(text[i + 1])
@@ -200,9 +223,9 @@ def parse(text, _depth=0):
 
     result = []
     for segment in segments:
-        result.extend(_unwrap(segment, _depth))
+        result.extend(_unwrap(segment, depth))
     for inner in nested:
-        result.extend(parse(inner, _depth + 1))
+        result.extend(_parse(inner, depth + 1))
     return result
 
 
@@ -261,7 +284,7 @@ def _unwrap(segment, depth):
     if argv and os.path.basename(argv[0]) in _SHELLS:
         for index, arg in enumerate(argv[1:], 1):
             if re.match(r"^-[a-z]*c$", arg) and index + 1 < len(argv):
-                inner = parse(argv[index + 1], depth + 1)
+                inner = _parse(argv[index + 1], depth + 1)
                 for item in inner:
                     item.sudo = item.sudo or segment.sudo
                 if segment.redirects:
@@ -607,35 +630,33 @@ _GIT_READ = {"status", "log", "diff", "show", "branch", "rev-parse", "blame", "r
 def is_read_only(command):
     """True when every part of the command is known to change nothing."""
     segments = parse(command)
-    if not segments:
+    return bool(segments) and all(only_reads(s) for s in segments)
+
+
+def only_reads(segment):
+    """True when this one part of a command is known to change nothing."""
+    if writes_a_file(segment):
         return False
-    for segment in segments:
-        if any(op not in ("<", "<<", "<<<", "<<-", "<&") and not harmless_target(target, op)
-               for op, target in segment.redirects):
-            return False
-        if not segment.argv:
-            continue
-        name = segment.name
-        if name == "git":
-            _, words = _split(segment.argv[1:], ("-C", "-c", "--git-dir", "--work-tree"))
-            if not words or words[0] not in _GIT_READ:
-                return False
-            if words[0] in ("branch", "remote") and len(words) > 1:
-                return False
-        elif name in ("find", "fd"):
-            if {"-delete", "-exec", "-execdir", "-ok", "-fprint", "-x", "-X", "--exec", "--exec-batch"} & set(segment.argv):
-                return False
-        elif name == "awk" and any(">" in a or "system(" in a for a in segment.argv[1:]):
-            return False
-        elif name in ("yq",) and any(a.startswith("-i") or a == "--inplace" for a in segment.argv[1:]):
-            return False
-        elif name == "sort" and any(a.startswith("-o") or a.startswith("--output") for a in segment.argv[1:]):
-            return False
-        elif name in ("source", "."):
-            return False
-        elif name not in READ_ONLY:
-            return False
-    return True
+    if not segment.argv:
+        return True
+    name, args = segment.name, segment.argv[1:]
+    if name == "git":
+        _, words = _split(args, ("-C", "-c", "--git-dir", "--work-tree"))
+        return bool(words) and words[0] in _GIT_READ and not (words[0] in ("branch", "remote") and len(words) > 1)
+    if name in ("find", "fd"):
+        return not {"-delete", "-exec", "-execdir", "-ok", "-fprint", "-x", "-X", "--exec", "--exec-batch"} & set(args)
+    if name == "awk":
+        return not any(">" in a or "system(" in a for a in args)
+    if name == "yq":
+        return not any(a.startswith("-i") or a == "--inplace" for a in args)
+    if name == "sort":
+        return not any(a.startswith(("-o", "--output")) for a in args)
+    return name in READ_ONLY and name not in ("source", ".")
+
+
+def writes_a_file(segment):
+    """Does it redirect its output into a file?"""
+    return any(op not in ("<", "<<", "<<<", "<<-", "<&") and not harmless_target(target, op) for op, target in segment.redirects)
 
 
 def harmless_target(target, op=">"):
@@ -725,8 +746,12 @@ def write_targets(command, cwd, env=None):
                 if arg.startswith("of="):
                     add(arg[3:], "write")
         elif name in ("tee", "touch", "mkdir", "truncate", "sed", "gsed", "perl", "chmod", "chown", "patch", "ed"):
-            if name in ("sed", "gsed", "perl") and not any(re.match(r"^-[a-zA-Z]*i|^--in-place", a) for a in args):
-                continue
+            if name in ("sed", "gsed", "perl"):
+                if not any(re.match(r"^-[a-zA-Z]*i|^--in-place", a) for a in args):
+                    continue
+                flags, words = _split([a for a in args if a], ("-e", "--expression", "-f", "--file", "-pe", "-pie", "-ne"))
+                if not {"-e", "--expression", "-f", "--file", "-pe", "-pie", "-ne"} & set(flags):
+                    words = words[1:]  # the first word is the edit itself
             for word in words:
                 if name not in ("sed", "gsed", "perl", "chmod", "chown") or _PATHLIKE.match(word) or "/" in word:
                     add(word, "write")
@@ -883,17 +908,34 @@ def _http_effect(name, args):
 # Redaction
 # --------------------------------------------------------------------------
 
+_NAMES = r"token|secret|passwd|password|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential"
+_VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'&;|]+)"
 _SECRETS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "*** private key ***"),
     (re.compile(r"(?i)(authorization\s*[:=]\s*)(\"?)(bearer|basic|token)?\s*[^\s\"']+"), r"\1\2\3 ***"),
     (re.compile(r"(://[^/\s:@]*:)[^@\s/]+@"), r"\1***@"),
-    (re.compile(r"(?i)((?:[a-z0-9_-]*(?:token|secret|passwd|password|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_-]*)\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s\"'&;|]+)"), r"\1***"),
-    (re.compile(r"(?i)(--(?:token|password|passwd|secret|api-key|apikey|access-key|auth|pass)[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1***"),
-    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{20,}|glpat-[\w-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|AIza[\w-]{30,})"), "***"),
+    # Starts only where a word starts. Without that, one long word (a base64
+    # blob, say) takes minutes.
+    (re.compile(r"(?i)(?<![a-z0-9_-])([a-z0-9_-]*(?:%s)[a-z0-9_-]{0,40}[\"']?\s*[=:]\s*)%s" % (_NAMES, _VALUE)), r"\1***"),
+    (re.compile(r"(?i)(--(?:token|password|passwd|secret|api-key|apikey|access-key|auth|pass)[= ])%s" % _VALUE), r"\1***"),
+    # curl -u name:password, but not docker run -u 1000:1000.
+    (re.compile(r"(\s(?:-u|--user)[= ]?\s*[\"']?[^\s:\"'=]+:)(?!\d+(?:\s|$))[^\s\"']+"), r"\1***"),
+    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]{0,300}?\s-p)[^\s]+"), r"\1***"),
+    (re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_\w{10,}|whsec_\w{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|"
+        r"xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|hf_[A-Za-z0-9]{20,}|dop_v1_\w{20,}|sbp_\w{20,}|"
+        r"shp(?:at|ca|pa|ss)_\w{20,}|SG\.[\w-]{16,}\.[\w-]{16,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|AIza[\w-]{30,})"), "***"),
 ]
+_MOST = 20000
 
 
 def redact(text):
     """Remove things that look like credentials before anything is stored or shown."""
+    if len(text) > _MOST:
+        # Cutting could leave half a credential that no longer looks like one,
+        # so the last word goes too.
+        kept = text[:_MOST].rsplit(None, 1)
+        text = (kept[0] if len(kept) > 1 else "") + " ..."
     for pattern, replacement in _SECRETS:
         text = pattern.sub(replacement, text)
     return text

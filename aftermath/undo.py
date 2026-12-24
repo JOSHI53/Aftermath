@@ -112,6 +112,9 @@ def status(change, look=None):
         now = files.describe(change.name, keep=False)
         if change.action == "added":
             return STILL if now is not None else GONE
+        if now is not None and now["type"] == "dir" and change.extra.get("tree") and os.path.isdir(change.extra["tree"]):
+            # A folder with this name exists again. That alone doesn't make it the old one.
+            return GONE if files.same_tree(change.extra["tree"], change.name) else STILL
         return GONE if files.same(now, change.before) else STILL
     source = collect.BY_NAME.get(kind)
     if source is None:

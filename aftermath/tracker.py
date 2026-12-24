@@ -176,7 +176,7 @@ class Tracker:
         for call in candidates:
             mentions[call["id"]] = {(m.kind, m.name) for m in shell.packages(call["command"] or "")}
         for finding in found:
-            if paths.ignored(finding.kind, finding.label):
+            if paths.ignored(finding.kind, finding.label) or finding.path and paths.ignored(finding.kind, finding.path):
                 continue
             scored = []
             for call in candidates:
@@ -332,6 +332,10 @@ class Finding:
     def label(self):
         info = self.after or self.before or {}
         return info.get("name") or self.name
+
+    @property
+    def path(self):
+        return os.path.join(self.root, self.name) if self.kind in ("home", "program", "app") else None
 
     def __repr__(self):
         return "Finding(%s %s %s)" % (self.action, self.kind, self.label)

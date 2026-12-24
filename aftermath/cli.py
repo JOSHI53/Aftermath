@@ -114,7 +114,7 @@ def undo_command(argv):
     store, session = Store(), _scope(argv)
     as_json = "--json" in argv
     say = (lambda line: None) if as_json else (lambda line: print(line, flush=True))
-    planning = bool({"--plan", "--dry-run"} & set(argv))
+    planning, sure = bool({"--plan", "--dry-run"} & set(argv)), bool({"--yes", "-y"} & set(argv))
     words = [w for w in argv if w not in ("--plan", "--dry-run", "--yes", "-y", "--json")]
     interactive = sys.stdin.isatty() and not _inside_claude() and not as_json
     named = [w for i, w in enumerate(words) if not w.startswith("-") and (i == 0 or words[i - 1] != "--session")]
@@ -147,7 +147,7 @@ def undo_command(argv):
         _print_plans(plans, say)
         if planning:
             return 0
-        if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+        if not sure and input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing was changed.")
             return 0
     elif os.environ.get("AFTERMATH_CONFIRMED") == "1":
@@ -158,7 +158,7 @@ def undo_command(argv):
         if not approved:
             return _problem("this needs your approval first. Use /aftermath:undo, or run `aftermath undo` in your own terminal.\n"
                             "(If the list changed after you approved it, ask again.)", as_json)
-    elif not {"--yes", "-y"} & set(argv):
+    elif not sure:
         return _problem("nobody is here to confirm. Add --yes to go ahead.", as_json)
 
     done, left = undo.carry_out(store, chosen, say)

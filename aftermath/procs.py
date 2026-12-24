@@ -59,7 +59,8 @@ def _marks(environ):
 def _linux():
     table = {}
     try:
-        boot = next(float(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime"))
+        with open("/proc/stat") as handle:
+            boot = next(float(l.split()[1]) for l in handle if l.startswith("btime"))
     except (OSError, StopIteration, ValueError):
         boot = 0.0
     ticks = os.sysconf("SC_CLK_TCK")

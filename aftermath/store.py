@@ -150,13 +150,15 @@ class Store:
         the last.
         """
         now = time.time()
+        if self._put_back_by(call, kind, root, name, after):
+            return None
         row = self.db.execute(
             "SELECT * FROM changes WHERE session=? AND kind=? AND root=? AND name=? AND status='open'", (session, kind, root, name)
         ).fetchone()
         if row:
             first = json.loads(row["before"]) if row["before"] else None
             if _same(first, after):
-                self.db.execute("UPDATE changes SET status='reverted', updated=? WHERE id=?", (now, row["id"]))
+                self._revert(row["id"], call, now)
                 return None
             merged = "removed" if after is None else "added" if first is None else "changed"
             # Seen twice for one command: the better explanation wins. For two commands, the weaker.
@@ -166,7 +168,7 @@ class Store:
                 (merged, _dump(after), now, call if merged != "added" else row["call"], int(bool(sure)), row["id"]),
             )
             return row["id"]
-        if after is None and self._undoes_earlier(kind, root, name, before, now):
+        if after is None and self._undoes_earlier(call, kind, root, name, before, now):
             return None
         cursor = self.db.execute(
             "INSERT INTO changes (session, call, kind, root, name, action, before, after, certain, dependency, note, created, updated, extra)"
@@ -176,14 +178,29 @@ class Store:
         )
         return cursor.lastrowid
 
-    def _undoes_earlier(self, kind, root, name, before, now):
+    def _revert(self, change_id, call, now):
+        self.db.execute("UPDATE changes SET status='reverted', call=COALESCE(?, call), updated=? WHERE id=?", (call, now, change_id))
+
+    def _put_back_by(self, call, kind, root, name, after):
+        """Has this command already been seen putting this back as it was?
+
+        One edit can be noticed twice: by the watch on settings files, and by
+        comparing the paths the command named.
+        """
+        if call is None:
+            return False
+        rows = self.db.execute("SELECT before FROM changes WHERE call=? AND kind=? AND root=? AND name=? AND status='reverted'",
+                               (call, kind, root, name)).fetchall()
+        return any(_same(json.loads(r["before"] or "null"), after) for r in rows)
+
+    def _undoes_earlier(self, call, kind, root, name, before, now):
         """Did this remove something an earlier session had added? Then neither is worth reporting."""
         rows = self.db.execute("SELECT id, after FROM changes WHERE kind=? AND root=? AND name=? AND action='added' AND status='open'",
                                (kind, root, name)).fetchall()
         # A file that was edited in between held someone's work, so its removal still counts.
         matching = [r["id"] for r in rows if kind != "file" or _same(json.loads(r["after"] or "null"), before)]
         for identifier in matching:
-            self.db.execute("UPDATE changes SET status='reverted', updated=? WHERE id=?", (now, identifier))
+            self._revert(identifier, call, now)
         return bool(matching)
 
     def changes(self, session=None, status="open", since=None, ids=None):

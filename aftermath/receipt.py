@@ -167,8 +167,9 @@ def _to_png(source, target):
     height = int(open(source, encoding="utf-8").read().split('height="')[1].split('"')[0])
     attempts = [["rsvg-convert", "--zoom", "2", "--output", target, source], ["magick", "-density", "192", "-background", "none", source, target]]
     if chrome:
-        attempts.append([chrome, "--headless", "--no-sandbox", "--hide-scrollbars", "--force-device-scale-factor=2", "--default-background-color=00000000",
-                         "--window-size=440,%d" % height, "--screenshot=" + target, "file://" + source])
+        as_root = ["--no-sandbox"] if hasattr(os, "geteuid") and os.geteuid() == 0 else []  # Chrome won't start as root otherwise
+        attempts.append([chrome, "--headless", "--hide-scrollbars", "--force-device-scale-factor=2", "--default-background-color=00000000",
+                         "--window-size=440,%d" % height, "--screenshot=" + target] + as_root + ["file://" + source])
     for argv in attempts:
         if shutil.which(argv[0]) or os.path.exists(argv[0]):
             try:

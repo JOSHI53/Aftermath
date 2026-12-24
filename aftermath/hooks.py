@@ -68,6 +68,8 @@ def before_tool(data):
             return None
         wanted = undo_request(command)
         if wanted is not None:
+            if not _on_its_own(command):
+                return _decision("deny", "Aftermath: run the undo as a command of its own, so the prompt can show everything it does.")
             return _ask_before_undo(data, wanted)
         store, tracker = _open()
         limit = given.get("timeout") or given.get("timeout_ms")
@@ -168,14 +170,33 @@ def undo_request(command):
     """
     if "undo" not in command or "aftermath" not in command:
         return None
-    for segment in shell.parse(command):
-        words = segment.argv
-        for index, word in enumerate(words[:6]):
-            if os.path.basename(word) in ("aftermath", "aftermath.pyz") and words[index + 1: index + 2] == ["undo"]:
-                rest = words[index + 2:]
-                if not _PLAN_FLAGS & set(rest):
-                    return rest
+    return next((words for words in map(_undo_words, shell.parse(command)) if words is not None), None)
+
+
+def _undo_words(segment):
+    words = segment.argv
+    for index, word in enumerate(words[:6]):
+        if os.path.basename(word) in ("aftermath", "aftermath.pyz") and words[index + 1: index + 2] == ["undo"]:
+            rest = words[index + 2:]
+            return None if _PLAN_FLAGS & set(rest) else rest
     return None
+
+
+def _on_its_own(command):
+    """Is the undo the only part of this command that changes anything?
+
+    The prompt describes the undo alone, so nothing else may ride along with it.
+    """
+    undos = 0
+    for segment in shell.parse(command):
+        if _undo_words(segment) is None:
+            if not shell.only_reads(segment):
+                return False
+        elif shell.writes_a_file(segment):
+            return False
+        else:
+            undos += 1
+    return undos == 1
 
 
 def _ask_before_undo(data, words):
