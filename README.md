@@ -10,6 +10,8 @@
 ![macOS and Linux](https://img.shields.io/badge/runs_on-macOS_and_Linux-1b1d26)
 [![MIT license](https://img.shields.io/badge/license-MIT-1b1d26)](LICENSE)
 
+English | [简体中文](README.zh-CN.md)
+
 ![Claude sets up a project. Aftermath lists six changes outside the repo, shows every step of the undo, and puts it all back.](assets/demo.gif)
 
 </div>
@@ -74,6 +76,8 @@ uvx --from git+https://github.com/JOSHI53/Aftermath aftermath receipt
 That one is from the machine Aftermath was written on. A receipt has counts and sizes, and
 never the name of a package, file or project, so it gives nothing away when you post it. To
 see the names yourself, run `aftermath scan`. Both only look, and change nothing.
+
+You can also [look for it by hand](docs/what-did-claude-code-install.md).
 
 <details>
 <summary>Without uv</summary>
