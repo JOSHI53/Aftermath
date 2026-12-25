@@ -52,6 +52,7 @@ let isDirect = false // the question came from a command, so there is no list to
 let busy = ''
 let note = ''
 let isOpen = false
+let isTicking = false
 let isWide = false // every session, not only this one
 let isReading = false
 let isStale = false
@@ -59,11 +60,8 @@ let isStale = false
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (e.isInteractive) {
-      // The hooks read this to point at /aftermath in their messages.
-      await $.env.set('AFTERMATH_PANE', '1')
-      $.clock.every(20_000, () => (isOpen ? refresh($) : undefined))
-    }
+    // The hooks read this to point at /aftermath in their messages.
+    await $.env.set('AFTERMATH_PANE', '1')
     await $.command.register({
       name: 'aftermath',
       description: 'See what Claude changed outside your repo, live, and undo it',
@@ -280,6 +278,9 @@ async function open($: EngineInterface): Promise<boolean> {
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Aftermath', focus: true, closeOnEscape: true, rows: 20, columns: 72 })
   if (isPlaced) {
     isOpen = true
+    // Not at the start: the desktop app and VS Code join a session that has already begun, and count as not interactive.
+    if (!isTicking) $.clock.every(20_000, () => (isOpen ? refresh($) : undefined))
+    isTicking = true
     await refresh($)
   }
   return isPlaced

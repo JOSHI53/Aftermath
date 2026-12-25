@@ -32,7 +32,9 @@ class Packaging(unittest.TestCase):
     def test_the_marketplace_lists_this_plugin(self):
         market = load(".claude-plugin/marketplace.json")
         self.assertEqual([p["name"] for p in market["plugins"]], [load(".claude-plugin/plugin.json")["name"]])
-        self.assertIn("/plugin install aftermath --marketplace JOSHI53/Aftermath", text("README.md"))
+        for readme in ("README.md", "README.zh-CN.md"):
+            self.assertIn("/plugin install aftermath --marketplace JOSHI53/Aftermath", text(readme))
+            self.assertIn('"$CLAUDE_CODE_EXECPATH" plugin install %s@%s' % (market["plugins"][0]["name"], market["name"]), text(readme))
 
     def test_every_hook_runs_a_file_that_exists(self):
         hooks = load("hooks/hooks.json")
@@ -65,6 +67,12 @@ class Packaging(unittest.TestCase):
         if known is None:
             self.skipTest("this Python can't list its standard library")
         self.assertEqual(names - set(known), {"aftermath"})
+
+    def test_it_never_approves_or_rewrites_a_command(self):
+        code = text("aftermath/hooks.py")
+        self.assertEqual(set(re.findall(r'_decision\("(\w+)"', code)), {"ask", "deny"})
+        self.assertNotIn("updatedInput", code)
+        self.assertIn("const result = await next(e)", text("hooks/pane.tsx"))
 
     def test_it_never_opens_a_network_connection(self):
         for name in os.listdir(ROOT + "/aftermath"):

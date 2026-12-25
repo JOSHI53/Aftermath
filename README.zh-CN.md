@@ -33,6 +33,19 @@ Git 会告诉你 Claude 改了仓库里的什么，却不会告诉你其余的�
 
 需要 Python 3.8 或更高版本，没有其他依赖。支持 macOS 和 Linux，暂不支持 Windows。
 
+<details>
+<summary>在 Claude 桌面应用中安装</summary>
+
+<br>
+
+桌面应用没有 `/plugin` 命令。请在 Code 标签页的本地会话中粘贴下面这段话，然后新开一个会话：
+
+```
+请用你自己的 Claude Code 程序安装一个插件。先运行 "$CLAUDE_CODE_EXECPATH" plugin marketplace add JOSHI53/Aftermath，再运行 "$CLAUDE_CODE_EXECPATH" plugin install aftermath@aftermath
+```
+
+</details>
+
 ## 先看看 Claude 已经留下了什么
 
 Claude Code 会把会话保留 30 天。不用安装插件，就能查出其中哪些东西还留在你的电脑上：

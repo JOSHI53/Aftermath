@@ -20,13 +20,15 @@ const PUSH = change(4, 'remote', 'pushed to origin main', { section: 'permanent'
 type Ran = { words: string[]; env: Record<string, string> }
 
 /** Stands in for the command line tool and the rest of the engine. Returns what was run. */
-function machine(on: On, items: object[], { placed = true, earlier = 0, broken = false } = {}): Ran[] {
+function machine(on: On, items: object[], { placed = true, earlier = 0, broken = false, clock = mock.clock(on), env = {} as Record<string, string | undefined> } = {}): Ran[] {
   const ran: Ran[] = []
   let left = [...items] as { id: number; title: string }[]
-  mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'session-1' }))
-  on('env.set', () => ({ value: {} }))
+  on('env.set', (_, e) => {
+    env[e.name] = e.value
+    return { value: {} }
+  })
   on('command.register', () => ({ value: { command: 'aftermath' } }))
   on('ui.open', () => ({ value: placed ? { isPlaced: true } : { isPlaced: false, reason: 'no panes here' } }))
   on('ui.toast', () => ({ value: undefined }))
@@ -180,6 +182,21 @@ test('it reads again only while it is open', async ($, on) => {
   expect(ran.length).toBe(0)
   await $.command.run(typed('aftermath'))
   expect(ran.length).toBe(1)
+})
+
+test('in the desktop app and VS Code, which join after the start', async ($, on) => {
+  const clock = mock.clock(on)
+  const env: Record<string, string | undefined> = {}
+  const ran = machine(on, [SERVER], { clock, env })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  expect(env.AFTERMATH_PANE).toBe('1')
+  await clock.advance(60_000)
+  expect(ran.length).toBe(0)
+  await $.command.run(typed('aftermath'))
+  await $.command.run(typed('aftermath'))
+  const before = ran.length
+  await clock.advance(20_000)
+  expect(ran.length).toBe(before + 1)
 })
 
 test('where no pane can be drawn, the report is printed', async ($, on) => {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+In the Claude desktop app and VS Code:
+
+- The note after a turn points to `/aftermath`, as it does in the terminal.
+- The open list updates on its own, so a server that has stopped leaves it.
+
+The README says how to install it in the desktop app.
+
 ## 0.2.1
 
 Two fixes for the Mac:

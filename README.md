@@ -42,6 +42,20 @@ line about it.
 It needs Python 3.8 or newer, and nothing else.
 
 <details>
+<summary>In the Claude desktop app</summary>
+
+<br>
+
+The app has no `/plugin` command. Paste this into a local session in the Code tab, then
+start a new session:
+
+```
+Install a plugin with your own copy of Claude Code. Run "$CLAUDE_CODE_EXECPATH" plugin marketplace add JOSHI53/Aftermath and then "$CLAUDE_CODE_EXECPATH" plugin install aftermath@aftermath
+```
+
+</details>
+
+<details>
 <summary>Older versions of Claude Code</summary>
 
 <br>
@@ -55,6 +69,20 @@ Before 2.1.275, install it in two steps:
 
 The live pane needs 2.1.287. Before that you get the same list as text, and
 `/aftermath:report` in place of `/aftermath`.
+
+</details>
+
+<details>
+<summary>What does “a hook may approve or rewrite every tool call” mean?</summary>
+
+<br>
+
+Claude Code says this at the install, because it can't check what the code behind `/aftermath`
+does. It says so about any plugin that adds something to its window.
+
+Aftermath never approves or rewrites a command. The only ones it holds back are its own
+undos, until you have approved them. Both can be read in [hooks.py](aftermath/hooks.py) and
+[pane.tsx](hooks/pane.tsx).
 
 </details>
 
