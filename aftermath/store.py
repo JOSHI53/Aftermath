@@ -64,7 +64,7 @@ class Store:
         paths.make_private(os.path.dirname(path))
         self.db = sqlite3.connect(path, timeout=4, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
+        self._switch_to_wal()
         self.db.execute("PRAGMA synchronous=OFF")  # losing the last row on power loss is fine
         if self._version() < SCHEMA_VERSION:
             self._prepare()
@@ -73,6 +73,17 @@ class Store:
                     os.chmod(path + suffix, 0o600)
                 except OSError:
                     pass
+
+    def _switch_to_wal(self):
+        """Only a new file needs this. It is the one step where SQLite gives up at once if another hook has the file."""
+        until = time.time() + 4
+        while True:
+            try:
+                return self.db.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) or time.time() > until:
+                    raise
+                time.sleep(0.01)
 
     def _version(self):
         return self.db.execute("PRAGMA user_version").fetchone()[0]

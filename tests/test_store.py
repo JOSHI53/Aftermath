@@ -1,6 +1,7 @@
 """The ledger: folding repeated changes together, approvals and housekeeping."""
 
 import os
+import sqlite3
 import stat
 import threading
 import time
@@ -88,8 +89,6 @@ class Ledger(Case):
         self.assertEqual(len(self.store.changes()), 120)
 
     def test_what_an_older_version_left_is_kept_out_of_the_way(self):
-        import sqlite3
-
         path = STATE + "/older/ledger.db"
         paths.make_private(os.path.dirname(path))
         old = sqlite3.connect(path)
@@ -114,6 +113,19 @@ class Ledger(Case):
             running = [subprocess.Popen([sys.executable, "-c", code, "s%d" % i], stderr=subprocess.PIPE) for i in range(8)]
             self.assertEqual([p.communicate()[1].decode() for p in running], [""] * 8)
             self.assertEqual(Store().db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 8)
+
+    def test_a_new_ledger_waits_for_its_turn(self):
+        path = os.path.join(STATE, "waiting.db")
+        other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        done = threading.Timer(0.3, other.execute, ["COMMIT"])
+        done.start()
+        self.addCleanup(done.join)
+        store = Store(path)
+        self.addCleanup(store.close)
+        self.assertFalse(done.is_alive(), "it has to wait for the other one")
+        self.assertEqual(store.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
     def test_only_the_user_can_read_it(self):
         self.assertEqual(stat.S_IMODE(os.stat(STATE).st_mode), 0o700)

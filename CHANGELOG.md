@@ -7,6 +7,9 @@ In the Claude desktop app and VS Code:
 - The note after a turn points to `/aftermath`, as it does in the terminal.
 - The open list updates on its own, so a server that has stopped leaves it.
 
+Several sessions that start at the same moment, right after the install, no longer get in
+each other's way.
+
 The README says how to install it in the desktop app.
 
 ## 0.2.1
