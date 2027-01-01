@@ -1,4 +1,4 @@
-"""A receipt for what Claude left behind: counts and sizes, made to be shared.
+"""A receipt for what was left behind: counts and sizes, made to be shared.
 
 It never names packages, files, projects or commands, so posting one gives
 nothing away.
@@ -24,7 +24,7 @@ def _count(number):
 def lines_for(data, now=None):
     """The receipt as (style, left, right) rows. Styles: title, sub, rule, row, bold, center, bars, gap."""
     now = time.localtime(now)
-    rows = [("title", "AFTERMATH", ""), ("sub", "what Claude left behind", ""), ("gap", "", "")]
+    rows = [("title", "AFTERMATH", ""), ("sub", "what %s left behind" % " and ".join(data["agents"] or ["Claude"]), ""), ("gap", "", "")]
     rows.append(("row", time.strftime("%d %b %Y", now).upper(), time.strftime("%H:%M", now)))
     rows.append(("rule", "", ""))
     rows.append(("row", "SESSIONS", _count(data["sessions"])))

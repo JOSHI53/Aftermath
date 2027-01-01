@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aftermath",
+  "version": "0.3.0",
+  "description": "See what your AI agent changed on your machine outside your repo, and undo it: global packages, Docker containers, leftover dev servers, dotfiles, cron jobs.",
+  "author": { "name": "JOSHI53", "url": "https://github.com/JOSHI53" },
+  "homepage": "https://github.com/JOSHI53/Aftermath",
+  "repository": "https://github.com/JOSHI53/Aftermath",
+  "license": "MIT",
+  "keywords": ["undo", "cleanup", "safety", "homebrew", "npm", "docker", "dotfiles", "processes"]
+}

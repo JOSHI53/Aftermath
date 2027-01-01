@@ -1,7 +1,7 @@
 """Finds processes that commands run by Claude left running, and the ports they hold.
 
 Claude Code puts CLAUDE_CODE_SESSION_ID into the environment of every command it
-runs, and child processes inherit it. So a dev server still running days later
+runs (Copilot has one of its own), and child processes inherit it. So a dev server still running days later
 can be traced to the exact session that started it, with no guessing by name.
 """
 
@@ -54,7 +54,7 @@ class Process:
 
 def _marks(environ):
     """(session id, started by a tool) from an environment block."""
-    session, tool, inside = "", False, False
+    session, tool, inside, copilot, shell = "", False, False, "", False
     for entry in environ:
         if entry.startswith("AFTERMATH_RUN="):
             return entry[14:], True  # started by `aftermath run`
@@ -64,6 +64,12 @@ def _marks(environ):
             tool = True
         elif entry == "CLAUDECODE=1":
             inside = True
+        elif entry.startswith("COPILOT_AGENT_SESSION_ID="):
+            copilot = entry[25:]
+        elif entry == "COPILOT_CLI=1":
+            shell = True  # its connectors have the id too, but not this
+    if copilot and shell and not session and not inside:
+        return copilot, True
     return session, tool or (inside and not session)
 
 
@@ -94,7 +100,7 @@ def _linux():
         try:
             with open(base + "/environ", "rb") as handle:
                 raw = handle.read()
-            if b"CLAUDECODE=" in raw or b"CLAUDE_CODE_SESSION_ID=" in raw or b"AFTERMATH_RUN=" in raw:
+            if b"CLAUDECODE=" in raw or b"CLAUDE_CODE_SESSION_ID=" in raw or b"COPILOT_CLI=" in raw or b"AFTERMATH_RUN=" in raw:
                 process.session, process.marked = _marks(e.decode("utf-8", "replace") for e in raw.split(b"\0"))
         except OSError:
             pass
@@ -140,7 +146,7 @@ def _mac():
         environ = line[len(command):] if line.startswith(command) else line
         if not environ.strip():
             hidden.add(pid)
-        elif "CLAUDE" in environ or "AFTERMATH_RUN=" in environ:
+        elif "CLAUDE" in environ or "COPILOT_CLI=" in environ or "AFTERMATH_RUN=" in environ:
             table[pid].session, table[pid].marked = _marks(environ.split(" "))
     _fill_in(table, hidden)
     return table
@@ -284,9 +290,16 @@ def leftovers(session=None, minimum_age=1.0, processes=None, busy=None):
     `busy` is what Store.busy() returns. A command that is still going hasn't
     left anything behind yet, and stopping a part of it would break it, so
     whatever started since it did is not listed. For a session the ledger
-    doesn't know, only what has outlived Claude Code itself counts.
+    doesn't know, only what has outlived Claude Code or Copilot itself counts.
     """
-    processes, busy = table() if processes is None else processes, busy or {}
+    from .copilot import session_of
+
+    processes, busy, owners = table() if processes is None else processes, busy or {}, {}
+    for process in processes.values():
+        if process.marked and process.session not in busy:
+            if process.session not in owners:
+                owners[process.session] = session_of(process.session, process.started)
+            process.session = owners[process.session]
     mine = _above(processes)
     found = []
     now = time.time()
@@ -341,14 +354,15 @@ def _is_app(process):
 
 
 def _is_orphan(process, processes):
-    """True when no running Claude Code process is above this one any more."""
+    """True when no running Claude Code or Copilot is above this one any more."""
     seen, current = set(), process
     while current.ppid in processes and current.pid not in seen:
         seen.add(current.pid)
         current = processes[current.ppid]
-        if current.program in ("claude", "claude.exe") or "claude" in os.path.basename(current.argv[0]):
+        name = os.path.basename(current.argv[0])
+        if current.program in ("claude", "claude.exe") or "claude" in name or "copilot" in name or _is_app(current):
             return False
-        if any("claude-code" in a or "/claude" in a for a in current.argv[:2]):
+        if any("claude-code" in a or "/claude" in a or "/copilot" in a for a in current.argv[:2]):
             return False
     return True
 

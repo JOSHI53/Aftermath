@@ -277,13 +277,13 @@ class Tracker:
 
     # -- file tools --------------------------------------------------------
 
-    def begin_edit(self, session, tool_use_id, tool, path, cwd, project, agent=""):
-        captured = files.capture([(path, "write")], project, "edit")
+    def begin_edit(self, session, tool_use_id, tool, edited, cwd, project, agent=""):
+        captured = files.capture([(path, "write") for path in edited], project, "edit")
         if not captured:
             return
         self.store.touch_session(session, project)
         now = time.time()
-        self.store.open_call(session=session, tool_use_id=tool_use_id, agent=agent, tool=tool, command="%s %s" % (tool, paths.tilde(path)),
+        self.store.open_call(session=session, tool_use_id=tool_use_id, agent=agent, tool=tool, command=" ".join([tool] + [paths.tilde(path) for path in edited]),
                              cwd=cwd, started=now, expires=now + 3600, status="running", before=json.dumps(captured))
 
     def finish_edit(self, tool_use_id):

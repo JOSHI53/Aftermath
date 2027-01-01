@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook SessionStart --copilot",
+        "timeoutSec": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "type": "command",
+        "matcher": "Bash|PowerShell|Edit|Write",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook PreToolUse --copilot || true",
+        "timeoutSec": 30
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "matcher": "Bash|PowerShell|Edit|Write|bash|powershell|create|edit|str_replace_editor|apply_patch|.+-.+",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook PostToolUse --copilot || true",
+        "timeoutSec": 30
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "type": "command",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook PostToolUseFailure --copilot || true",
+        "timeoutSec": 30
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook Stop --copilot",
+        "timeoutSec": 15
+      }
+    ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook SubagentStop --copilot || true",
+        "timeoutSec": 15
+      }
+    ],
+    "SessionEnd": [
+      {
+        "type": "command",
+        "bash": "\"${PLUGIN_ROOT}/scripts/aftermath\" hook SessionEnd --copilot || true",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}

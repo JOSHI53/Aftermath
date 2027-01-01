@@ -31,7 +31,7 @@ LAUNCH = [sys.executable, "-I", "-S", ROOT + "/tests/launch.py"]
 PROJECT = HOME + "/code/app"
 
 for name in list(os.environ):
-    if name.startswith(("CLAUDE", "XDG_", "AFTERMATH", "HOMEBREW", "NVM_", "PIPX_", "UV_", "CARGO_", "npm_", "NPM_", "PNPM_", "VOLTA_", "GEM_", "GO")):
+    if name.startswith(("CLAUDE", "COPILOT", "XDG_", "AFTERMATH", "HOMEBREW", "NVM_", "PIPX_", "UV_", "CARGO_", "npm_", "NPM_", "PNPM_", "VOLTA_", "GEM_", "GO")):
         del os.environ[name]
 os.environ.update(HOME=HOME, PATH=BIN + ":/usr/bin:/bin:/usr/sbin:/sbin", AFTERMATH_HOME=STATE, HOMEBREW_PREFIX=BREW, NPM_CONFIG_PREFIX=NPM,
                   DOCKER_HOST="unix:///nonexistent/docker.sock", NO_COLOR="1", COLUMNS="110", LC_ALL="C.UTF-8" if sys.platform != "darwin" else "en_US.UTF-8")
@@ -176,7 +176,7 @@ class Session:
         Session.count += 1
         identifier = "tool-%d" % Session.count
         with self.store:
-            self.tracker.begin_edit(self.name, identifier, tool, path, self.project, self.project)
+            self.tracker.begin_edit(self.name, identifier, tool, [path], self.project, self.project)
         write(path, text)
         with self.store:
             self.tracker.finish_edit(identifier)

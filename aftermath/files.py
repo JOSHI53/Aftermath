@@ -28,6 +28,7 @@ _WATCHED_CONFIG = (
 )
 _WATCHED_MAC = ("Code/User/settings.json", "Cursor/User/settings.json", "Claude/claude_desktop_config.json")
 _WATCHED_CLAUDE = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json")
+_WATCHED_COPILOT = ("mcp-config.json", "copilot-instructions.md")
 _WATCHED_ETC = ("hosts", "paths", "profile", "zshrc", "bashrc", "bash.bashrc", "environment", "shells", "sudoers")
 
 
@@ -39,6 +40,7 @@ def _present(folder, wanted):
 
 def watch_paths():
     out = _present(HOME, WATCHED) + _present(CONFIG_HOME, _WATCHED_CONFIG) + _present(CLAUDE_DIR, _WATCHED_CLAUDE)
+    out += _present(paths.COPILOT_DIR, _WATCHED_COPILOT)
     out += _present("/etc", _WATCHED_ETC)
     patterns = [CONFIG_HOME + "/systemd/user/*.*", CONFIG_HOME + "/autostart/*.desktop", CONFIG_HOME + "/fish/conf.d/*.fish",
                 CLAUDE_DIR + "/agents/*.md", CLAUDE_DIR + "/commands/*.md", CLAUDE_DIR + "/skills/*/SKILL.md", "/etc/cron.d/*"]
@@ -405,7 +407,7 @@ def plan_restore(path, before, after, foreseen=None):
         if current is None:
             return "gone", None
         if current["type"] == "file" and after and not same(current, after):
-            raise Conflict("it was edited after Claude created it")
+            raise Conflict("it was edited after it was created")
         return "trash", None
     if before.get("type") == "dir":
         if current is not None:
@@ -453,7 +455,7 @@ def restore(path, before, step, detail, label, tree=None):
     if step in ("write", "merge"):
         _copy_aside(path, label)
         _write(path, detail, before.get("mode", 0o644))
-        return "restored; nothing else in it had changed" if step == "write" else "took out Claude's edit and kept yours"
+        return "restored; nothing else in it had changed" if step == "write" else "took that edit out and kept yours"
     if step == "link":
         if os.path.lexists(path):
             to_trash(path, label)

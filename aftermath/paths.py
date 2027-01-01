@@ -18,6 +18,7 @@ def _xdg(var, default):
 CONFIG_HOME = _xdg("XDG_CONFIG_HOME", ".config")
 DATA_HOME = _xdg("XDG_DATA_HOME", ".local/share")
 CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+COPILOT_DIR = os.environ.get("COPILOT_HOME") or os.path.join(HOME, ".copilot")
 
 STATE_DIR = os.environ.get("AFTERMATH_HOME") or os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "aftermath")
 DB_PATH = os.path.join(STATE_DIR, "ledger.db")
@@ -187,9 +188,10 @@ _NOISE = (
     ".vscode/extensions", ".cursor/extensions", ".ollama/models", "Library/pnpm", ".local/share/pnpm",
 )
 
-# Inside ~/.claude only these are settings a person would care about.
+# Inside ~/.claude and ~/.copilot only these are settings a person would care about.
 _CLAUDE_KEPT = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json", "skills", "agents", "commands",
                 "hooks", "output-styles", "rules")
+_COPILOT_KEPT = ("settings.json", "mcp-config.json", "lsp-config.json", "copilot-instructions.md", "instructions", "skills", "agents", "hooks")
 
 
 def is_temp(path):
@@ -200,9 +202,9 @@ def is_temp(path):
 def is_noise(path):
     if is_temp(path) or within(path, STATE_DIR) or within(path, os.path.dirname(CONFIG_PATH)):
         return True
-    if within(path, CLAUDE_DIR):
-        rest = path[len(CLAUDE_DIR.rstrip("/")) + 1:]
-        return rest.split("/", 1)[0] not in _CLAUDE_KEPT
+    for folder, kept in ((CLAUDE_DIR, _CLAUDE_KEPT), (COPILOT_DIR, _COPILOT_KEPT)):
+        if within(path, folder):
+            return path[len(folder.rstrip("/")) + 1:].split("/", 1)[0] not in kept
     if path.startswith(os.path.join(HOME, ".claude.json")):
         return True
     return any(within(path, os.path.join(HOME, n)) for n in _NOISE)

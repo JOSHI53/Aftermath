@@ -1,7 +1,7 @@
-"""Looks back through saved Claude Code sessions for what is still on this machine.
+"""Looks back through saved sessions for what is still on this machine.
 
 Claude Code keeps a transcript of each session (30 days by default) with the
-time every command started and ended. A package whose creation time falls inside
+time every command started and ended, and so does Copilot. A package whose creation time falls inside
 one of those windows was put there by that command, even deep inside a script.
 
 This only looks. It can't tell a first install from an upgrade of something you
@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-from . import collect, docker, files, paths, procs, report, shell, tracker, undo
+from . import collect, copilot, docker, files, paths, procs, report, shell, tracker, undo
 from .store import Change
 
 
@@ -45,12 +45,14 @@ def _epoch(text):
 
 
 def transcripts():
-    return glob.glob(os.path.join(glob.escape(paths.CLAUDE_DIR), "projects", "**", "*.jsonl"), recursive=True)
+    """(Claude Code's, Copilot's)"""
+    return (glob.glob(os.path.join(glob.escape(paths.CLAUDE_DIR), "projects", "**", "*.jsonl"), recursive=True),
+            glob.glob(os.path.join(glob.escape(copilot.SESSIONS), "*", "events.jsonl")))
 
 
 def read_calls(names, progress=None):
-    """Every shell command and file edit in the transcripts, plus counts of sessions."""
-    calls, sessions = {}, set()
+    """Every shell command and file edit in the transcripts, and the sessions with any: {id: who}."""
+    calls, sessions = {}, {}
     for number, name in enumerate(names):
         if progress:
             progress(number, len(names))
@@ -59,6 +61,9 @@ def read_calls(names, progress=None):
         except OSError:
             continue
         with handle:
+            if os.path.basename(name) == "events.jsonl":
+                _read_copilot(handle, os.path.basename(os.path.dirname(name)), calls, sessions)
+                continue
             for line in handle:
                 if b'"tool_result"' in line and b'"tool_use_id"' in line:
                     _finish(calls, line)
@@ -82,7 +87,7 @@ def _start(calls, sessions, entry):
         text = given.get("command") or given.get("file_path") or given.get("notebook_path")
         if text:
             session = entry.get("sessionId") or ""
-            sessions.add(session)
+            sessions[session] = "Claude"
             calls[block["id"]] = Call(when, session, entry.get("cwd") or "", block["name"], text, bool(given.get("run_in_background")))
 
 
@@ -93,6 +98,33 @@ def _finish(calls, line):
         if call is not None and call.end is None and stamps:
             call.end = _epoch(stamps[0].decode())
             call.failed = bool(_ERROR.search(line))
+
+
+def _read_copilot(handle, session, calls, sessions):
+    cwd = ""
+    for line in handle:
+        if not any(mark in line for mark in (b'"session.start"', b'"session.resume"', b'"tool.execution_')):
+            continue
+        try:
+            entry = json.loads(line)
+            kind, data = entry["type"], entry["data"]
+            if kind in ("session.start", "session.resume"):
+                cwd = (data.get("context") or {}).get("cwd") or cwd
+            elif kind == "tool.execution_start" and data.get("toolName") in copilot.TOOLS:
+                given, when = data.get("arguments") or {}, _epoch(entry["timestamp"].rstrip("Z"))
+                tool = copilot.TOOLS[data["toolName"]]
+                for number, text in enumerate([given.get("command")] if tool in ("Bash", "PowerShell") else copilot.edited(given)):
+                    if text:
+                        sessions[session] = "Copilot"
+                        calls[(session, data["toolCallId"], number)] = Call(when, session, cwd, tool, text, tool == "Bash" and copilot.in_background(given))
+            elif kind == "tool.execution_complete":
+                said, number = (data.get("result") or {}).get("content") or "", 0
+                while (session, data["toolCallId"], number) in calls:
+                    call, number = calls[(session, data["toolCallId"], number)], number + 1
+                    call.end, call.background = _epoch(entry["timestamp"].rstrip("Z")), call.background or copilot.in_background({}, said)
+                    call.failed = not data.get("success", True) or copilot.failed(said)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
 
 
 # --------------------------------------------------------------------------
@@ -256,7 +288,7 @@ def find_effects(calls):
 
 
 def scan(progress=None, budget=4.0):
-    names = transcripts()
+    names = sum(transcripts(), [])
     calls, sessions = read_calls(names, progress)
     found = find_installed(calls) + find_docker(calls)
     deadline = time.monotonic() + budget
@@ -265,7 +297,7 @@ def scan(progress=None, budget=4.0):
         item.size = report._size(entry, deadline, None)
     found.sort(key=lambda f: (report.GROUPS.index(report.Item(f.change, None).group), -(f.size or 0), f.change.name))
     return {
-        "sessions": len(sessions), "transcripts": len(names), "commands": sum(1 for c in calls if c.tool in ("Bash", "PowerShell")),
+        "sessions": len(sessions), "agents": sorted(set(sessions.values())), "transcripts": len(names), "commands": sum(1 for c in calls if c.tool in ("Bash", "PowerShell")),
         "since": calls[0].start if calls else None, "found": found, "running": [p for p in procs.leftovers() if p.orphan],
         "files": find_files(calls), "effects": find_effects(calls),
     }
@@ -296,9 +328,12 @@ def render(data, color=False, width=None, commands=False):
     style = report.Style(color)
     width = min(width or report.shutil.get_terminal_size((100, 24)).columns, 120)
     if not data["commands"]:
-        return "Aftermath found no saved Claude Code sessions in %s." % paths.tilde(os.path.join(paths.CLAUDE_DIR, "projects"))
+        looked, apps = [paths.tilde(os.path.join(paths.CLAUDE_DIR, "projects"))], "Claude Code"
+        if os.path.isdir(paths.COPILOT_DIR):
+            looked, apps = looked + [paths.tilde(copilot.SESSIONS)], "Claude Code or Copilot"
+        return "Aftermath found no saved %s sessions in %s." % (apps, " or ".join(looked))
     lines = [style.bold("Aftermath") + "  %s and %s since %s" % (
-        report.plural(data["sessions"], "Claude session"), report.plural(data["commands"], "command"), _day(data["since"])), ""]
+        report.plural(data["sessions"], data["agents"][0] + " session" if len(data["agents"]) == 1 else "session"), report.plural(data["commands"], "command"), _day(data["since"])), ""]
     found = data["found"]
     if found:
         lines.append(style("1;36", "Still on this machine"))

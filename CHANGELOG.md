@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+Aftermath also works in GitHub Copilot's command line. VS Code and the Copilot app run on
+the same base, but nobody has tried it there yet. In Claude Code nothing changes.
+
+- `/aftermath:report`, `:undo`, `:scan` and `:receipt` work as in Claude Code, and every
+  undo waits for your yes there too. The live pane is only in Claude Code.
+- `scan` and `receipt` also read the sessions that Copilot has saved.
+- What a sub-agent changes is listed with the session it worked for.
+
 ## 0.2.2
 
 In the Claude desktop app and VS Code:

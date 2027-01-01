@@ -60,6 +60,24 @@ Git 会告诉你 Claude 改了仓库里的什么，却不会告诉你其余的�
 
 </details>
 
+<details>
+<summary>在 GitHub Copilot 中安装</summary>
+
+<br>
+
+在终端中运行：
+
+```
+copilot plugin marketplace add JOSHI53/Aftermath
+copilot plugin install aftermath@aftermath
+```
+
+`/aftermath:report`、`/aftermath:undo`、`/aftermath:scan` 和 `/aftermath:receipt` 的用法与在 Claude Code 中相同。带按钮的列表只有 Claude Code 才有，在这里请用 `/aftermath:report` 代替 `/aftermath`。
+
+目前只在 Copilot 的命令行工具中测试过。VS Code 和 Copilot 应用的底层相同，但还没有人在其中试过。
+
+</details>
+
 ## 先看看 Claude 已经留下了什么
 
 Claude Code 会把会话保留 30 天。不用安装插件，就能查出其中哪些东西还留在你的电脑上：

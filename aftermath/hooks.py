@@ -1,4 +1,4 @@
-"""What Claude Code calls: one short-lived process per event.
+"""What Claude Code and Copilot call: one short-lived process per event.
 
 A hook that fails must never get in the way of someone's work, so every error is
 written to errors.log and the event carries on as if this plugin weren't there.
@@ -20,8 +20,15 @@ _PLAN_FLAGS = {"--plan", "--dry-run", "--help", "-h"}
 def main():
     try:
         data = json.load(sys.stdin)
+        if "--copilot" in sys.argv:
+            from .copilot import translate
+
+            data = translate(data)
         handler = _HANDLERS.get(data.get("hook_event_name"))
         answer = handler(data) if handler else None
+        if answer and "--copilot" in sys.argv and "systemMessage" in answer:
+            print(answer["systemMessage"], file=sys.stderr)
+            return 2  # Copilot shows a message only this way. It blocks nothing at the start or end of a turn
         if answer:
             print(json.dumps(answer))
     except Exception:
@@ -79,11 +86,11 @@ def before_tool(data):
                           agent=data.get("agent_id") or "", background=bool(given.get("run_in_background")) or tool == "Monitor",
                           timeout=limit / 1000.0 if isinstance(limit, (int, float)) and limit > 0 else None, prompt=data.get("prompt_id") or "")
     elif tool in FILE_TOOLS:
-        path = _edited_path(data)
-        if path and paths.outside(path, _project(data)):
+        edited = _edited_outside(data)
+        if edited:
             store, tracker = _open()
             with store:
-                tracker.begin_edit(data["session_id"], data.get("tool_use_id"), tool, path, data.get("cwd"), _project(data),
+                tracker.begin_edit(data["session_id"], data.get("tool_use_id"), tool, edited, data.get("cwd"), _project(data),
                                    agent=data.get("agent_id") or "")
     return None
 
@@ -103,8 +110,7 @@ def after_tool(data):
         with store:
             tracker.finish(data.get("tool_use_id"), command, failed=failed, background=background)
     elif tool in FILE_TOOLS:
-        path = _edited_path(data)
-        if path and paths.outside(path, _project(data)):
+        if _edited_outside(data):
             store, tracker = _open()
             with store:
                 tracker.finish_edit(data.get("tool_use_id"))
@@ -119,10 +125,11 @@ def after_tool(data):
     return None
 
 
-def _edited_path(data):
-    given = data.get("tool_input") or {}
-    path = given.get("file_path") or given.get("notebook_path")
-    return shell.expand(path, data.get("cwd")) if path else None
+def _edited_outside(data):
+    """The files outside the repo that this edit is about."""
+    given, project = data.get("tool_input") or {}, _project(data)
+    named = given.get("file_paths") or [given.get("file_path") or given.get("notebook_path")]
+    return [path for path in (shell.expand(name, data.get("cwd")) for name in named if name) if path and paths.outside(path, project)]
 
 
 # -- connectors ------------------------------------------------------------
@@ -251,8 +258,8 @@ def session_start(data):
         first = store.get("observed_at") is None
         tracker.observe(record=False)
         if first:
-            message = ("Aftermath is on. It notes what Claude changes outside your repo so you can undo it. "
-                       "To see what earlier sessions left behind: /aftermath:scan")
+            message = ("Aftermath is on. It notes what %s changes outside your repo so you can undo it. "
+                       "To see what earlier sessions left behind: /aftermath:scan" % ("Copilot" if "--copilot" in sys.argv else "Claude"))
         if time.time() - (store.get("pruned_at") or 0) > 86400:
             store.put("pruned_at", time.time())
             from . import files

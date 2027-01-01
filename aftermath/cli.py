@@ -13,12 +13,13 @@ from .store import Store
 USAGE = """\
 See what changed on your machine outside your repo, and undo it.
 
-  aftermath                    what is still there (in Claude Code: this session)
+  aftermath                    what is still there (in Claude Code or Copilot: in
+                               this session)
   aftermath undo [ID|NAME|all] reverse changes, after asking you (or `last`:
                                what the latest command changed)
   aftermath show ID            one change in full, with the edit it made
   aftermath keep ID|all        stop listing a change you want
-  aftermath scan               what past Claude Code sessions left behind
+  aftermath scan               what past sessions left behind
   aftermath receipt            the same as a receipt you can share
   aftermath run COMMAND        run any command and see what it changed
   aftermath doctor             check the setup
@@ -64,15 +65,26 @@ def _scope(argv):
     """The session to look at: named, or the one this command runs in. None means all."""
     if "--all" in argv:
         return None
-    return _option(argv, "--session") or os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+    named = _option(argv, "--session")
+    return named if named and not named.startswith("-") else _session()
 
 
-def _inside_claude():
-    return bool(os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+def _session():
+    """The session of Claude Code or Copilot that this command runs in, or None."""
+    claude, other = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("COPILOT_AGENT_SESSION_ID")
+    if claude or not other:
+        return claude or None
+    from .copilot import session_of
+
+    return session_of(other)
+
+
+def _inside_agent():
+    return any(os.environ.get(name) for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID"))
 
 
 def _undo_hint():
-    return "/aftermath:undo" if _inside_claude() else "aftermath undo"
+    return "/aftermath:undo" if _inside_agent() else "aftermath undo"
 
 
 # --------------------------------------------------------------------------
@@ -91,8 +103,8 @@ def report_command(argv):
     color = report.use_color()
     if session is not None:
         more = len([c for c in store.changes() if c.session != session and not c.dependency and c.kind not in undo.PERMANENT])
-        print(report.render(items, "this session" if session == os.environ.get("CLAUDE_CODE_SESSION_ID") else "session " + session[:8],
-                            color, undo_hint=_undo_hint(), more=more, all_hint="/aftermath:report --all" if _inside_claude() else "aftermath report --all"))
+        print(report.render(items, "this session" if session == _session() else "session " + session[:8],
+                            color, undo_hint=_undo_hint(), more=more, all_hint="/aftermath:report --all" if _inside_agent() else "aftermath report --all"))
         return 0
     names, latest = {}, {}
     for item in items:
@@ -113,7 +125,7 @@ def undo_command(argv):
     say = (lambda line: None) if as_json else (lambda line: print(line, flush=True))
     planning, sure = bool({"--plan", "--dry-run"} & set(argv)), bool({"--yes", "-y"} & set(argv))
     words = [w for w in argv if w not in ("--plan", "--dry-run", "--yes", "-y", "--json")]
-    interactive = sys.stdin.isatty() and not _inside_claude() and not as_json
+    interactive = sys.stdin.isatty() and not _inside_agent() and not as_json
     named = [w for i, w in enumerate(words) if not w.startswith("-") and (i == 0 or words[i - 1] != "--session")]
     if not named:
         if not interactive and not planning:
@@ -150,9 +162,9 @@ def undo_command(argv):
             return 0
     elif os.environ.get("AFTERMATH_CONFIRMED"):
         undo.limit_to(plans, json.loads(os.environ["AFTERMATH_CONFIRMED"]))  # someone read these steps in the pane and pressed the button
-    elif _inside_claude():
+    elif _inside_agent():
         with store:
-            approved = store.use_ticket(os.environ.get("CLAUDE_CODE_SESSION_ID") or "", [c.id for c in chosen])
+            approved = store.use_ticket(_session() or "", [c.id for c in chosen])
         if approved is None:
             return _problem("this needs your approval first. Use /aftermath:undo, or run `aftermath undo` in your own terminal.\n"
                             "(If the list changed after you approved it, ask again.)", as_json)
@@ -256,9 +268,9 @@ def run_command(argv):
 
     # One word with spaces is a shell line: aftermath run "curl -fsSL x | sh"
     line = argv[0] if len(argv) == 1 else " ".join(shlex.quote(a) for a in argv)
-    began, cwd, claude = time.time(), os.getcwd(), os.environ.get("CLAUDE_CODE_SESSION_ID")
+    began, cwd, agent = time.time(), os.getcwd(), _session()
     identifier = "run-%x" % int(began * 1000)
-    session = claude or identifier  # inside Claude Code it belongs to that session, so that /aftermath lists it too
+    session = agent or identifier  # inside Claude Code or Copilot it belongs to that session, and is listed there too
     store = Store()
     tracker = Tracker(store)
     with store:
@@ -267,7 +279,7 @@ def run_command(argv):
     if os.path.basename(shell) not in ("sh", "bash", "zsh", "dash", "ksh"):
         shell = "/bin/sh"
     try:
-        code = subprocess.call([shell, "-c", line], env=dict(os.environ, **({} if claude else {"AFTERMATH_RUN": session})))
+        code = subprocess.call([shell, "-c", line], env=dict(os.environ, **({} if agent else {"AFTERMATH_RUN": session})))
     except KeyboardInterrupt:
         code = 130
     with store:
@@ -278,7 +290,7 @@ def run_command(argv):
     out = sys.stderr
     print("", file=out)
     print(report.render(items, "what that command changed", report.use_color(out),
-                        undo_hint=_undo_hint() if claude else "aftermath undo last"), file=out)
+                        undo_hint=_undo_hint() if agent else "aftermath undo last"), file=out)
     return code
 
 
@@ -321,7 +333,7 @@ def doctor_command(argv):
     seen = store.get("observed_at")
     print("aftermath %s, Python %s, %s" % (__version__, sys.version.split()[0], sys.platform))
     print("  data      %s (%s)" % (paths.tilde(paths.STATE_DIR), report.size_text(collect.folder_size(paths.STATE_DIR)[0]) or "under 1 KB"))
-    print("  hooks     %s" % ("last ran %s ago" % report.duration(time.time() - seen) if seen else "have not run yet: start a new Claude Code session"))
+    print("  hooks     %s" % ("last ran %s ago" % report.duration(time.time() - seen) if seen else "have not run yet: start a new session"))
     print("  Docker    %s" % ("connected" if docker.listing() is not None else "not running"))
     watched = []
     for kind in collect.ALL:
@@ -347,7 +359,7 @@ def purge_command(argv):
     if not os.path.isdir(paths.STATE_DIR):
         print("There is nothing stored.")
         return 0
-    if "--yes" not in argv or _inside_claude():
+    if "--yes" not in argv or _inside_agent():
         if not sys.stdin.isatty():
             print("aftermath: run this in your own terminal, so you can confirm it.", file=sys.stderr)
             return 1

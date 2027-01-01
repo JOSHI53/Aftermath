@@ -781,7 +781,7 @@ _HOME_NOISE = re.compile(
     r"\.bash_sessions|.*_history|\.sudo_as_admin_successful|\.motd_shown|\.xsession.*|\.Xauthority|\.ICEauthority|"
     r"\.bun|\.yarn|\.pnpm.*|\.node-gyp|\.keras|\.ipython|\.jupyter|\.matplotlib|\.pki|\.gnupg|\.dbus|\.gvfs|\.landscape|"
     r"\.lock|.*\.lock|.*\.tmp.*|.*\.swp|.*~|\.#.*|\.docker|\.kube|\.gradle|\.m2|\.cargo|\.rustup|go|\.eslintcache|"
-    r"\.v8flags.*|\.babel\.json|\.yarnrc|\.anthropic|\.codex|\.gemini|\.fontconfig|\.java|\.swiftpm|\.cocoapods|\.expo|\.aftermath)$"
+    r"\.v8flags.*|\.babel\.json|\.yarnrc|\.anthropic|\.codex|\.gemini|\.copilot|\.fontconfig|\.java|\.swiftpm|\.cocoapods|\.expo|\.aftermath)$"
 )
 
 

@@ -71,6 +71,28 @@ Aftermath is on from your next local session.
 </details>
 
 <details>
+<summary>In GitHub Copilot</summary>
+
+<br>
+
+In your terminal:
+
+```
+copilot plugin marketplace add JOSHI53/Aftermath
+copilot plugin install aftermath@aftermath
+```
+
+`/aftermath:report`, `/aftermath:undo`, `/aftermath:scan` and `/aftermath:receipt` work as
+they do in Claude Code. The list with buttons is only in Claude Code, so here
+`/aftermath:report` takes the place of `/aftermath`.
+
+This is tested with Copilot's command line. VS Code and the Copilot app run on the same
+base and pick up what you install there, but nobody has tried Aftermath in them yet. If you
+do, [tell me how it went](https://github.com/JOSHI53/Aftermath/issues/new/choose).
+
+</details>
+
+<details>
 <summary>Older versions of Claude Code</summary>
 
 <br>
@@ -230,8 +252,8 @@ measures it on your machine.
 
 <br>
 
-Claude Code puts its session id into the environment of every command, and programs pass
-that on to what they start. A dev server can be traced to its session days later, with no
+Claude Code and Copilot put a session id into the environment of every command, and programs
+pass that on to what they start. A dev server can be traced to its session days later, with no
 guessing by name.
 
 </details>

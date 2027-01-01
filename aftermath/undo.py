@@ -155,7 +155,9 @@ def status(change, look=None):
 
 
 def _culprit(change):
-    return "that command" if change.session.startswith("run-") else "Claude"
+    from .copilot import agent
+
+    return "that command" if change.session.startswith("run-") else agent(change.session)
 
 
 def is_unsure(change):
@@ -287,7 +289,7 @@ def _plan_file(result, change):
         _stop_service(result, path)
     text = {
         "trash": "move %s to Aftermath's trash" % shown, "write": "restore %s as it was" % shown,
-        "merge": "take Claude's edit out of %s and keep yours" % shown, "link": "restore the link %s" % shown,
+        "merge": "take %s's edit out of %s and keep yours" % (_culprit(change), shown), "link": "restore the link %s" % shown,
         "tree": "restore the folder %s" % shown,
     }[step]
     return result.do(text, lambda: files.restore(path, before, step, detail, label, tree))
