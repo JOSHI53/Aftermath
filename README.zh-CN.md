@@ -31,18 +31,32 @@ Git 会告诉你 Claude 改了仓库里的什么，却不会告诉你其余的�
 | `/aftermath:scan` | 找出以前的会话留下的东西，安装本插件之前的也算 |
 | `/aftermath:receipt` | 同样的内容，做成一张可以分享的小票 |
 
-需要 Python 3.8 或更高版本，没有其他依赖。支持 macOS 和 Linux，暂不支持 Windows。
+需要 Python 3.8 或更高版本，没有其他依赖。支持 macOS 和 Linux，暂不支持 Windows。安装一次，同一台电脑上的终端、桌面应用和 VS Code 都能用。
 
 <details>
 <summary>在 Claude 桌面应用中安装</summary>
 
 <br>
 
-桌面应用没有 `/plugin` 命令。请在 Code 标签页的本地会话中粘贴下面这段话，然后新开一个会话：
+桌面应用没有 `/plugin` 命令。请在 Code 标签页新建一个会话，运行位置选 **Local**，不要选 **Cloud**，然后粘贴下面这段话：
 
 ```
 请用你自己的 Claude Code 程序安装一个插件。先运行 "$CLAUDE_CODE_EXECPATH" plugin marketplace add JOSHI53/Aftermath，再运行 "$CLAUDE_CODE_EXECPATH" plugin install aftermath@aftermath
 ```
+
+之后新开的本地会话就会启用 Aftermath。
+
+</details>
+
+<details>
+<summary>在 VS Code 中安装</summary>
+
+<br>
+
+1. 在 Claude Code 面板中输入 `/plugins`。
+2. 在 **Marketplaces** 标签页添加 `JOSHI53/Aftermath`。
+3. 在 **Plugins** 标签页找到 `aftermath`，点击 **Install**，再选择 **Install for you**。
+4. 新开一个会话。
 
 </details>
 

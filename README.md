@@ -39,19 +39,34 @@ line about it.
 | `/aftermath:scan` | What earlier sessions left behind, from before you installed this |
 | `/aftermath:receipt` | The same as a receipt you can share |
 
-It needs Python 3.8 or newer, and nothing else.
+It needs Python 3.8 or newer, and nothing else. One install covers the terminal, the
+desktop app and VS Code on the same computer.
 
 <details>
 <summary>In the Claude desktop app</summary>
 
 <br>
 
-The app has no `/plugin` command. Paste this into a local session in the Code tab, then
-start a new session:
+The app has no `/plugin` command. In the Code tab, start a new session that runs on
+**Local**, not **Cloud**, and paste this:
 
 ```
 Install a plugin with your own copy of Claude Code. Run "$CLAUDE_CODE_EXECPATH" plugin marketplace add JOSHI53/Aftermath and then "$CLAUDE_CODE_EXECPATH" plugin install aftermath@aftermath
 ```
+
+Aftermath is on from your next local session.
+
+</details>
+
+<details>
+<summary>In VS Code</summary>
+
+<br>
+
+1. Type `/plugins` in the Claude Code panel.
+2. On the **Marketplaces** tab, add `JOSHI53/Aftermath`.
+3. On the **Plugins** tab, find `aftermath`, click **Install** and choose **Install for you**.
+4. Start a new session.
 
 </details>
 
